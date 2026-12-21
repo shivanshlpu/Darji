@@ -1,4 +1,65 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'https://darji-0iam.onrender.com/api/v1';
+export const API_BASE = import.meta.env.VITE_API_BASE_URL || 'https://darji-0iam.onrender.com/api/v1';
+
+// Lightweight pub/sub so the live status store reacts immediately to real API calls
+const statusListeners = new Set();
+export function subscribeBackendStatus(listener) {
+  statusListeners.add(listener);
+  return () => statusListeners.delete(listener);
+}
+
+function emitBackendStatus(isOnline, reason = null) {
+  statusListeners.forEach((fn) => {
+    try {
+      fn({ isOnline, reason, timestamp: Date.now() });
+    } catch {
+      // Ignore subscriber errors so API calls aren't disrupted
+    }
+  });
+}
+
+function isServerUnreachableError(err) {
+  if (!err || err.name === 'AbortError') return false;
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('network request failed') ||
+    msg.includes('err_connection')
+  );
+}
+
+const GATEWAY_DOWN_STATUSES = new Set([502, 503, 504]);
+
+export async function checkBackendHealth(timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${API_BASE}/health`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    if (res.ok) {
+      return { ok: true, status: res.status, error: null };
+    }
+    if (GATEWAY_DOWN_STATUSES.has(res.status)) {
+      return { ok: false, status: res.status, error: `Server unavailable (HTTP ${res.status})` };
+    }
+    // Any other HTTP response means the backend process is reachable
+    return { ok: true, status: res.status, error: null };
+  } catch (err) {
+    const error =
+      err?.name === 'AbortError'
+        ? 'Health check timed out'
+        : err?.message || 'Unable to reach backend server';
+    return { ok: false, status: 0, error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function request(endpoint, options = {}) {
   const userStr = localStorage.getItem('darji_user');
@@ -16,10 +77,26 @@ async function request(endpoint, options = {}) {
       headers,
     });
 
+    if (GATEWAY_DOWN_STATUSES.has(res.status)) {
+      const msg = `Server unavailable (HTTP ${res.status})`;
+      emitBackendStatus(false, msg);
+      throw new Error(msg);
+    }
+
+    // Backend responded over HTTP, so it is alive
+    emitBackendStatus(true, null);
+
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || data.message || 'API request failed');
+    if (!res.ok) {
+      const apiErr = new Error(data.error || data.message || 'API request failed');
+      apiErr.status = res.status;
+      throw apiErr;
+    }
     return data;
   } catch (err) {
+    if (isServerUnreachableError(err)) {
+      emitBackendStatus(false, err.message || 'Failed to fetch');
+    }
     console.warn(`[API Client Fallback] ${endpoint}:`, err.message);
     throw err;
   }
@@ -90,7 +167,8 @@ export const api = {
   triggerCloudBackup: () => request('/system/backup', { method: 'POST' }),
 
   // WhatsApp Backend Integration
-  getWhatsAppStatus: () => request('/whatsapp/status'),
+  getWhatsAppStatus: (qrHash) =>
+    request(`/whatsapp/status${qrHash ? `?qrHash=${encodeURIComponent(qrHash)}` : ''}`),
   disconnectWhatsApp: () => request('/whatsapp/disconnect', { method: 'POST' }),
   reconnectWhatsApp: () => request('/whatsapp/reconnect', { method: 'POST' }),
   sendWhatsAppTest: (data) => request('/whatsapp/test', { method: 'POST', body: JSON.stringify(data) }),

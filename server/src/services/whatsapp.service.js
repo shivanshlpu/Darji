@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import mime from 'mime-types';
@@ -22,6 +23,50 @@ const logger = pino({ level: 'silent' });
 let sock = null;
 let isInitializing = false;
 let conflictCount = 0;
+let backupAuthTimer = null;
+let lastExternalStatusFetch = 0;
+const BACKUP_DEBOUNCE_MS = 10 * 1000; // Batch rapid creds.update bursts into 1 Atlas write per 10s
+const EXTERNAL_STATUS_CACHE_MS = 3 * 1000;
+
+export const isExternalWorkerMode = () => process.env.WHATSAPP_MODE === 'external';
+
+async function callWhatsappWorker(pathSuffix, options = {}) {
+  const baseUrl = (process.env.WHATSAPP_WORKER_URL || '').replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new Error('WHATSAPP_MODE=external requires WHATSAPP_WORKER_URL to be configured.');
+  }
+
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(process.env.WHATSAPP_WORKER_SECRET ? { 'x-worker-secret': process.env.WHATSAPP_WORKER_SECRET } : {}),
+    ...options.headers,
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 20000);
+  try {
+    const res = await fetch(`${baseUrl}${pathSuffix}`, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Worker request failed (HTTP ${res.status})`);
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const reconnectWhatsapp = async () => {
+  if (isExternalWorkerMode()) {
+    return callWhatsappWorker('/reconnect', { method: 'POST' });
+  }
+  process.env.ENABLE_WHATSAPP = 'true';
+  initWhatsapp();
+  return { success: true, message: 'Reinitialization triggered.' };
+};
 
 // In-Memory Session State (Guarantees zero-crash operation even if MongoDB drops)
 let memorySessionState = {
@@ -162,12 +207,20 @@ const wipeAuthDirectory = () => {
   }
 };
 
+const scheduleBackupAuthToMongo = () => {
+  if (backupAuthTimer) return;
+  backupAuthTimer = setTimeout(async () => {
+    backupAuthTimer = null;
+    await backupAuthToMongo();
+  }, BACKUP_DEBOUNCE_MS);
+};
+
 /**
  * Core Socket Initialization & Event Handlers
  */
 export const initWhatsapp = async () => {
-  if (process.env.ENABLE_WHATSAPP === 'false') {
-    console.log('[WhatsApp Engine] Service disabled by ENABLE_WHATSAPP=false');
+  if (process.env.ENABLE_WHATSAPP === 'false' || process.env.WHATSAPP_MODE === 'external') {
+    console.log('[WhatsApp Engine] Skipped in API process (ENABLE_WHATSAPP=false or WHATSAPP_MODE=external).');
     return;
   }
 
@@ -218,10 +271,10 @@ export const initWhatsapp = async () => {
       getMessage: async () => ({ conversation: 'Darji Invoice' }),
     });
 
-    // 1. Credentials Sync (Local Disk & MongoDB Atlas Backup)
+    // 1. Credentials Sync (Local Disk immediately + Debounced MongoDB Atlas Backup)
     sock.ev.on('creds.update', async () => {
       await saveCreds();
-      await backupAuthToMongo();
+      scheduleBackupAuthToMongo();
     });
 
     // 2. Connection State Updates
@@ -345,6 +398,19 @@ export const normalizeJid = (mobile) => {
  * Message Sending Function
  */
 export const sendWhatsappMessage = async (mobile, text, mediaPath = null, userId = null, customFileName = null) => {
+  if (isExternalWorkerMode()) {
+    const payload = {
+      mobile,
+      text,
+      userId,
+      customFileName,
+      ...(Buffer.isBuffer(mediaPath)
+        ? { mediaBase64: mediaPath.toString('base64') }
+        : { mediaPath: typeof mediaPath === 'string' ? mediaPath : null }),
+    };
+    return callWhatsappWorker('/send', { method: 'POST', body: payload, timeoutMs: 30000 });
+  }
+
   const jid = normalizeJid(mobile);
   if (!jid) {
     throw new Error(`Invalid customer phone number (${mobile}). Must be a valid 10-digit number.`);
@@ -453,6 +519,10 @@ export const sendWhatsappMessage = async (mobile, text, mediaPath = null, userId
  * Session Disconnect & Reset
  */
 export const disconnectWhatsapp = async () => {
+  if (isExternalWorkerMode()) {
+    return callWhatsappWorker('/disconnect', { method: 'POST' });
+  }
+
   try {
     if (sock) {
       sock.ev.removeAllListeners();
@@ -488,8 +558,28 @@ export const disconnectWhatsapp = async () => {
 /**
  * Fetch Current Session Status
  */
-export const getWhatsappStatus = async () => {
-  if (sock && sock.user) {
+export const getWhatsappStatus = async (knownQrHash = null) => {
+  if (isExternalWorkerMode()) {
+    if (process.env.WHATSAPP_WORKER_URL) {
+      const suffix = knownQrHash ? `/status?qrHash=${encodeURIComponent(knownQrHash)}` : '/status';
+      return callWhatsappWorker(suffix, { timeoutMs: 8000 });
+    }
+    // Without worker HTTP URL, always refresh from MongoDB with a short 3s cache (never freeze on 'connected')
+    if (Date.now() - lastExternalStatusFetch >= EXTERNAL_STATUS_CACHE_MS) {
+      try {
+        const session = await WhatsappSession.findOne({ sessionId: SESSION_ID }).lean();
+        lastExternalStatusFetch = Date.now();
+        if (session && session.status) {
+          memorySessionState.status = session.status;
+          memorySessionState.qrCode = session.qrCode || null;
+          memorySessionState.connectedAt = session.connectedAt || null;
+          if (session.phone) memorySessionState.phone = session.phone;
+        }
+      } catch {
+        // Keep last known snapshot on transient MongoDB error
+      }
+    }
+  } else if (sock && sock.user) {
     memorySessionState.status = 'connected';
     memorySessionState.qrCode = null;
     memorySessionState.phone = memorySessionState.phone || ('+' + sock.user.id.split(':')[0]);
@@ -507,12 +597,17 @@ export const getWhatsappStatus = async () => {
     }
   }
 
+  const qrCode = memorySessionState.qrCode || null;
+  const qrHash = qrCode ? crypto.createHash('sha1').update(qrCode).digest('hex').slice(0, 12) : null;
+  const qrUnchanged = Boolean(qrHash && knownQrHash && qrHash === knownQrHash);
+
   return {
     success: true,
     data: {
       sessionId: memorySessionState.sessionId,
       status: memorySessionState.status,
-      qrCode: memorySessionState.qrCode,
+      ...(qrUnchanged ? { qrUnchanged: true } : { qrCode }),
+      qrHash,
       connectedAt: memorySessionState.connectedAt,
       lastPing: memorySessionState.lastPing,
       phone: memorySessionState.phone || '+91 9479487828',

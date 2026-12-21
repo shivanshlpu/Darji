@@ -339,41 +339,64 @@ function buildInvoiceHTML(order = {}, shopInfo = {}) {
 </body>
 </html>`;
 }
-export const generateInvoicePDF = async (order, shopInfo = {}) => {
-  const htmlContent = buildInvoiceHTML(order, shopInfo);
+const remoteImageCache = new Map();
+const REMOTE_IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB safety cap
 
-  // Render pixel-perfect PDF using Chrome / Puppeteer with shop logos, signatures, feedback QR
-  const exePath = getBrowserExecutablePath();
-  if (exePath) {
+async function resolveImageBuffer(src, timeoutMs = 8000) {
+  if (!src || typeof src !== 'string') return null;
+
+  if (src.startsWith('data:image/')) {
     try {
-      const puppeteerModule = await import('puppeteer-core');
-      const puppeteer = puppeteerModule.default || puppeteerModule;
-      const browser = await puppeteer.launch({
-        executablePath: exePath,
-        headless: true,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--font-render-hinting=none']
-      });
-
-      const page = await browser.newPage();
-      await page.setContent(htmlContent, { waitUntil: 'load', timeout: 5000 }).catch(() => {});
-
-      const pdfBuffer = await page.pdf({
-        format: 'A4',
-        printBackground: true,
-        margin: { top: '0px', right: '0px', bottom: '0px', left: '0px' },
-      });
-
-      await browser.close();
-      return Buffer.from(pdfBuffer);
-    } catch (browserErr) {
-      console.warn('[PDF Service] Puppeteer rendering failed, falling back to PDFKit:', browserErr.message);
+      const base64Data = src.replace(/^data:image\/[^;]+;base64,/, '');
+      return Buffer.from(base64Data, 'base64');
+    } catch {
+      return null;
     }
   }
 
+  if (!/^https?:\/\//i.test(src)) return null;
+
+  const cached = remoteImageCache.get(src);
+  if (cached && Date.now() < cached.expiresAt) return cached.buffer;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(src, { signal: controller.signal });
+    if (!res.ok) return null;
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    if (contentType && !contentType.startsWith('image/')) return null;
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_REMOTE_IMAGE_BYTES) return null;
+
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length > MAX_REMOTE_IMAGE_BYTES) return null;
+    if (remoteImageCache.size >= 50) {
+      remoteImageCache.delete(remoteImageCache.keys().next().value);
+    }
+    remoteImageCache.set(src, { buffer, expiresAt: Date.now() + REMOTE_IMAGE_CACHE_TTL_MS });
+    return buffer;
+  } catch (err) {
+    console.warn(`[PDFKit] Remote image fetch failed (${err.message}): ${src}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const generateInvoicePDF = async (order, shopInfo = {}) => {
   return generateInvoicePDFKit(order, shopInfo);
 };
 
 const generateInvoicePDFKit = async (order, shopInfo = {}) => {
+  // Preload logo, review QR, and signature buffers (supports both data:image/ and https:// URLs)
+  const [logoBuf, qrBuf, sigBuf] = await Promise.all([
+    resolveImageBuffer(shopInfo.logoUrl),
+    resolveImageBuffer(shopInfo.reviewQrUrl),
+    resolveImageBuffer(shopInfo.signatureUrl),
+  ]);
+
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({ size: 'A4', margin: 0 });
@@ -443,10 +466,8 @@ const generateInvoicePDFKit = async (order, shopInfo = {}) => {
       const logoSize = 55;
       let hasLogoImg = false;
 
-      if (shopInfo.logoUrl && typeof shopInfo.logoUrl === 'string' && shopInfo.logoUrl.startsWith('data:image/')) {
+      if (logoBuf) {
         try {
-          const base64Data = shopInfo.logoUrl.replace(/^data:image\/\w+;base64,/, '');
-          const logoBuf = Buffer.from(base64Data, 'base64');
           doc.image(logoBuf, logoX, logoY, { fit: [75, 60] });
           hasLogoImg = true;
         } catch (e) {
@@ -666,7 +687,7 @@ const generateInvoicePDFKit = async (order, shopInfo = {}) => {
       // ══════════════════════════════════════════════════
       const rawReviewUrl = shopInfo.reviewLink || '';
       const reviewUrl = rawReviewUrl.trim() ? (/^https?:\/\//i.test(rawReviewUrl.trim()) ? rawReviewUrl.trim() : `https://${rawReviewUrl.trim()}`) : '';
-      const hasQrImg = shopInfo.reviewQrUrl && typeof shopInfo.reviewQrUrl === 'string' && shopInfo.reviewQrUrl.startsWith('data:image/');
+      const hasQrImg = Boolean(qrBuf);
 
       if (reviewUrl || hasQrImg) {
         const bannerH = 46;
@@ -676,8 +697,6 @@ const generateInvoicePDFKit = async (order, shopInfo = {}) => {
         let textLeft = marginL + 12;
         if (hasQrImg) {
           try {
-            const base64Data = shopInfo.reviewQrUrl.replace(/^data:image\/\w+;base64,/, '');
-            const qrBuf = Buffer.from(base64Data, 'base64');
             doc.image(qrBuf, marginL + 8, y + 5, { fit: [36, 36] });
             textLeft = marginL + 52;
           } catch (e) {
@@ -775,10 +794,8 @@ const generateInvoicePDFKit = async (order, shopInfo = {}) => {
       const sigW = pageW - marginR - sigX;
       let hasSigImg = false;
 
-      if (shopInfo.signatureUrl && typeof shopInfo.signatureUrl === 'string' && shopInfo.signatureUrl.startsWith('data:image/')) {
+      if (sigBuf) {
         try {
-          const base64Data = shopInfo.signatureUrl.replace(/^data:image\/\w+;base64,/, '');
-          const sigBuf = Buffer.from(base64Data, 'base64');
           doc.image(sigBuf, sigX, y - 5, { fit: [130, 35] });
           hasSigImg = true;
         } catch (e) {

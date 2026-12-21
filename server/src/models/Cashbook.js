@@ -18,4 +18,10 @@ const cashbookSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Partial unique index avoids E11000 clashes with legacy soft-deleted records
+cashbookSchema.index(
+  { shopId: 1, date: 1 },
+  { unique: true, partialFilterExpression: { isDeleted: false } }
+);
+
 export default mongoose.model('Cashbook', cashbookSchema);

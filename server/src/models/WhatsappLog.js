@@ -46,5 +46,9 @@ const whatsappLogSchema = new mongoose.Schema(
   }
 );
 
+// Query index + 90-day TTL expiration for WhatsApp message logs
+whatsappLogSchema.index({ createdAt: -1 });
+whatsappLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
+
 const WhatsappLog = mongoose.model('WhatsappLog', whatsappLogSchema);
 export default WhatsappLog;

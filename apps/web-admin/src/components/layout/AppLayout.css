@@ -8,18 +8,25 @@
   flex: 1;
   margin-left: var(--sidebar-width);
   min-height: 100vh;
+  min-width: 0;
+  max-width: calc(100vw - var(--sidebar-width));
   display: flex;
   flex-direction: column;
-  transition: margin-left var(--transition-slow);
+  overflow-x: hidden;
+  transition: margin-left var(--transition-slow), max-width var(--transition-slow);
 }
 
 .app-layout__main--collapsed {
   margin-left: var(--sidebar-collapsed-width);
+  max-width: calc(100vw - var(--sidebar-collapsed-width));
 }
 
 .app-layout__content {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   padding: var(--space-6);
+  overflow-x: hidden;
   animation: fadeIn 0.3s ease-out;
 }
 

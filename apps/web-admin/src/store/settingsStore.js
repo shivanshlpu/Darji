@@ -19,6 +19,8 @@ const getSavedLocalSettings = () => {
 };
 
 const localCache = getSavedLocalSettings();
+const SETTINGS_FETCH_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
+let inFlightSettingsFetch = null;
 
 const useSettingsStore = create((set, get) => ({
   shopInfo: localCache?.shopInfo || {
@@ -46,19 +48,23 @@ const useSettingsStore = create((set, get) => ({
   waStatus: 'disconnected',
   waSessionPhone: '',
   waQrToken: null,
+  waQrHash: null,
   isSyncing: false,
+  lastSettingsFetch: 0,
 
   fetchWhatsAppStatus: async () => {
     try {
-      const res = await api.getWhatsAppStatus();
+      const currentHash = get().waQrHash;
+      const res = await api.getWhatsAppStatus(currentHash);
       if (res.success && res.data) {
-        const { status, qrCode, phone } = res.data;
-        set({
+        const { status, qrCode, qrHash, qrUnchanged, phone } = res.data;
+        set((state) => ({
           waStatus: status,
           waConnected: status === 'connected',
-          waQrToken: qrCode || null,
+          waQrToken: qrUnchanged ? state.waQrToken : (qrCode || null),
+          waQrHash: qrHash || null,
           ...(phone ? { waSessionPhone: phone } : {}),
-        });
+        }));
       }
     } catch (err) {
       console.warn('[WhatsApp Store] Fetch status fallback:', err.message);
@@ -97,43 +103,55 @@ const useSettingsStore = create((set, get) => ({
     waConnected: !state.waConnected,
   })),
 
-  fetchSettingsFromDB: async () => {
-    try {
-      const res = await api.getShopSettings();
-      if (res.success && res.data) {
-        const data = res.data;
-        const phoneNumbers = Array.isArray(data.phoneNumbers) && data.phoneNumbers.length > 0
-          ? data.phoneNumbers
-          : (data.phone ? data.phone.split(',').map(p => p.trim()).filter(Boolean) : ['+919479487828', '+917000621972']);
+  fetchSettingsFromDB: async (options = {}) => {
+    const force = options === true || Boolean(options?.force);
+    const { lastSettingsFetch } = get();
+    const isFresh = lastSettingsFetch > 0 && Date.now() - lastSettingsFetch < SETTINGS_FETCH_COOLDOWN_MS;
+    if (!force && isFresh) return;
+    if (inFlightSettingsFetch) return inFlightSettingsFetch;
 
-        const shopInfo = {
-          name: data.name || 'Darji Premium Tailors',
-          phone: phoneNumbers.join(', ') || data.phone || '+919479487828, +917000621972',
-          phoneNumbers,
-          email: data.email || 'darji.tailoring@gmail.com',
-          gstNumber: data.gstNumber || '24AAACD1234E1Z9',
-          address: data.address || '80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001',
-          currency: data.currency || 'INR (₹)',
-          logoUrl: data.logoUrl || null,
-          signatureUrl: data.signatureUrl || null,
-          reviewLink: data.reviewLink || 'https://g.page/r/CVIGyGz2VDeQEBM/review',
-          reviewQrUrl: data.reviewQrUrl || null,
-          termsAndConditions: Array.isArray(data.termsAndConditions)
-            ? data.termsAndConditions.join('\n')
-            : (data.termsAndConditions || DEFAULT_TERMS.join('\n')),
-        };
-        const invoiceSettings = data.invoiceSettings || {
-          prefix: 'INV',
-          resetCycle: 'yearly',
-          padding: 6,
-        };
+    inFlightSettingsFetch = (async () => {
+      try {
+        const res = await api.getShopSettings();
+        if (res.success && res.data) {
+          const data = res.data;
+          const phoneNumbers = Array.isArray(data.phoneNumbers) && data.phoneNumbers.length > 0
+            ? data.phoneNumbers
+            : (data.phone ? data.phone.split(',').map(p => p.trim()).filter(Boolean) : ['+919479487828', '+917000621972']);
 
-        set({ shopInfo, invoiceSettings });
-        localStorage.setItem('darji_shop_settings', JSON.stringify({ shopInfo, invoiceSettings }));
+          const shopInfo = {
+            name: data.name || 'Darji Premium Tailors',
+            phone: phoneNumbers.join(', ') || data.phone || '+919479487828, +917000621972',
+            phoneNumbers,
+            email: data.email || 'darji.tailoring@gmail.com',
+            gstNumber: data.gstNumber || '24AAACD1234E1Z9',
+            address: data.address || '80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001',
+            currency: data.currency || 'INR (₹)',
+            logoUrl: data.logoUrl || null,
+            signatureUrl: data.signatureUrl || null,
+            reviewLink: data.reviewLink || 'https://g.page/r/CVIGyGz2VDeQEBM/review',
+            reviewQrUrl: data.reviewQrUrl || null,
+            termsAndConditions: Array.isArray(data.termsAndConditions)
+              ? data.termsAndConditions.join('\n')
+              : (data.termsAndConditions || DEFAULT_TERMS.join('\n')),
+          };
+          const invoiceSettings = data.invoiceSettings || {
+            prefix: 'INV',
+            resetCycle: 'yearly',
+            padding: 6,
+          };
+
+          set({ shopInfo, invoiceSettings, lastSettingsFetch: Date.now() });
+          localStorage.setItem('darji_shop_settings', JSON.stringify({ shopInfo, invoiceSettings }));
+        }
+      } catch (err) {
+        console.warn('[Settings Store] Fetch fallback:', err.message);
+      } finally {
+        inFlightSettingsFetch = null;
       }
-    } catch (err) {
-      console.warn('[Settings Store] Fetch fallback:', err.message);
-    }
+    })();
+
+    return inFlightSettingsFetch;
   },
 
   saveSettingsToDB: async () => {
@@ -230,6 +248,38 @@ const useSettingsStore = create((set, get) => ({
       const newInvoiceSettings = { ...state.invoiceSettings, ...updates };
       localStorage.setItem('darji_shop_settings', JSON.stringify({ shopInfo: state.shopInfo, invoiceSettings: newInvoiceSettings }));
       return { invoiceSettings: newInvoiceSettings };
+    });
+  },
+
+  resetStore: () => {
+    inFlightSettingsFetch = null;
+    set({
+      shopInfo: {
+        name: 'Darji Premium Tailors',
+        phone: '+919479487828, +917000621972',
+        phoneNumbers: ['+919479487828', '+917000621972'],
+        email: 'darjithetailoringshop@gmail.com',
+        gstNumber: '24AAACD1234E1Z9',
+        address: '80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001',
+        currency: 'INR (₹)',
+        logoUrl: null,
+        signatureUrl: null,
+        reviewLink: 'https://g.page/r/CVIGyGz2VDeQEBM/review',
+        reviewQrUrl: null,
+        termsAndConditions: DEFAULT_TERMS.join('\n'),
+      },
+      invoiceSettings: {
+        prefix: 'INV',
+        resetCycle: 'yearly',
+        padding: 6,
+      },
+      waConnected: false,
+      waStatus: 'disconnected',
+      waSessionPhone: '',
+      waQrToken: null,
+      waQrHash: null,
+      isSyncing: false,
+      lastSettingsFetch: 0,
     });
   },
 }));

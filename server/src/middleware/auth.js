@@ -1,6 +1,22 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
-import Shop from '../models/Shop.js';
+
+const USER_CACHE_TTL_MS = 60 * 1000; // 60s TTL keeps DB hits near zero
+const USER_CACHE_MAX_SIZE = 500;
+const userCache = new Map();
+
+export const invalidateUserCache = (userId) => {
+  if (userId) userCache.delete(String(userId));
+  else userCache.clear();
+};
+
+export function getJwtSecret() {
+  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET environment variable must be set in production.');
+  }
+  return 'darji_erp_dev_only_secret_key';
+}
 
 export const protect = async (req, res, next) => {
   let token;
@@ -14,13 +30,30 @@ export const protect = async (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'darji_erp_secret_key_2026_secure_jwt');
+    const decoded = jwt.verify(token, getJwtSecret());
     if (!decoded || !decoded.id) {
       return res.status(401).json({ success: false, message: 'Access denied' });
     }
 
-    const user = await User.findById(decoded.id).select('-passwordHash');
+    const cacheKey = String(decoded.id);
+    const cached = userCache.get(cacheKey);
+    let user = null;
+
+    if (cached && Date.now() < cached.expiresAt) {
+      user = cached.user;
+    } else {
+      user = await User.findById(decoded.id).select('-passwordHash').lean();
+      if (user && user.isActive !== false) {
+        if (userCache.size >= USER_CACHE_MAX_SIZE) {
+          const oldestKey = userCache.keys().next().value;
+          userCache.delete(oldestKey);
+        }
+        userCache.set(cacheKey, { user, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+      }
+    }
+
     if (!user || user.isActive === false) {
+      userCache.delete(cacheKey);
       return res.status(401).json({ success: false, message: 'Access denied' });
     }
 

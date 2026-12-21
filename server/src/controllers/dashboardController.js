@@ -1,68 +1,161 @@
+import mongoose from 'mongoose';
 import Order from '../models/Order.js';
 import Expense from '../models/Expense.js';
-
-function calculateDaySales(orders, dateStr) {
-  let total = 0;
-  for (const o of orders) {
-    if (Array.isArray(o.payments) && o.payments.length > 0) {
-      for (const p of o.payments) {
-        const pDate = p.date ? new Date(p.date).toISOString().slice(0, 10) : '';
-        if (pDate === dateStr) {
-          total += Number(p.amount) || 0;
-        }
-      }
-    } else {
-      const legacyDate = o.orderDate ? new Date(o.orderDate) : (o.createdAt ? new Date(o.createdAt) : null);
-      if (legacyDate && legacyDate.toISOString().slice(0, 10) === dateStr) {
-        total += Number(o.paidAmount) || Number(o.advancePaid) || 0;
-      }
-    }
-  }
-  return total;
-}
 
 export const getDashboardSummary = async (req, res) => {
   try {
     const todayStr = new Date().toISOString().slice(0, 10);
+    const shopMatch = req.shopId && mongoose.Types.ObjectId.isValid(req.shopId)
+      ? { shopId: new mongoose.Types.ObjectId(req.shopId), isDeleted: false }
+      : { isDeleted: false };
 
-    const orders = await Order.find({ shopId: req.shopId, isDeleted: false }).sort({ createdAt: -1 });
-    const expenses = await Expense.find({ shopId: req.shopId, isDeleted: false });
-
-    const todaySales = calculateDaySales(orders, todayStr);
-    const totalPending = orders.reduce((s, o) => s + (Number(o.pendingAmount) || Number(o.balanceDue) || 0), 0);
-    const dueToday = orders.filter(o => o.deliveryDate && o.deliveryDate.toISOString().slice(0, 10) === todayStr && o.status !== 'delivered' && o.status !== 'completed' && o.status !== 'cancelled').length;
-    const todayExpenses = expenses.filter(e => e.date === todayStr).reduce((s, e) => s + e.amount, 0);
-
-    // Weekly sales trend (last 7 days by payment received date)
-    const weeklyData = [];
+    const weekDates = [];
     for (let i = 6; i >= 0; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
-      const dateStr = d.toISOString().slice(0, 10);
-      const dayName = d.toLocaleDateString('en-IN', { weekday: 'short' });
+      weekDates.push({
+        date: d.toISOString().slice(0, 10),
+        day: d.toLocaleDateString('en-IN', { weekday: 'short' }),
+      });
+    }
+    const startDateStr = weekDates[0].date;
 
-      const daySales = calculateDaySales(orders, dateStr);
-      const dayExp = expenses.filter(e => e.date === dateStr).reduce((s, e) => s + e.amount, 0);
+    const [orderAggResult, expenseAggResult, recentOrders] = await Promise.all([
+      Order.aggregate([
+        { $match: shopMatch },
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  totalOrders: { $sum: 1 },
+                  totalPending: {
+                    $sum: {
+                      $cond: [
+                        { $ne: ['$status', 'cancelled'] },
+                        { $ifNull: ['$pendingAmount', { $ifNull: ['$balanceDue', 0] }] },
+                        0,
+                      ],
+                    },
+                  },
+                  ordersDueToday: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $not: { $in: ['$status', ['delivered', 'completed', 'cancelled']] } },
+                            { $ne: ['$deliveryDate', null] },
+                            {
+                              $eq: [
+                                { $dateToString: { format: '%Y-%m-%d', date: '$deliveryDate' } },
+                                todayStr,
+                              ],
+                            },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+            statusCounts: [
+              { $group: { _id: '$status', value: { $sum: 1 } } },
+            ],
+            salesByDayFromPayments: [
+              { $match: { 'payments.0': { $exists: true } } },
+              { $unwind: '$payments' },
+              {
+                $project: {
+                  amount: { $ifNull: ['$payments.amount', 0] },
+                  dateStr: {
+                    $cond: [
+                      { $ifNull: ['$payments.date', false] },
+                      { $dateToString: { format: '%Y-%m-%d', date: '$payments.date' } },
+                      '',
+                    ],
+                  },
+                },
+              },
+              { $match: { dateStr: { $gte: startDateStr, $lte: todayStr } } },
+              { $group: { _id: '$dateStr', sales: { $sum: '$amount' } } },
+            ],
+            salesByDayLegacy: [
+              { $match: { 'payments.0': { $exists: false } } },
+              {
+                $project: {
+                  amount: { $ifNull: ['$paidAmount', { $ifNull: ['$advancePaid', 0] }] },
+                  dateObj: { $ifNull: ['$orderDate', '$createdAt'] },
+                },
+              },
+              {
+                $project: {
+                  amount: 1,
+                  dateStr: {
+                    $cond: [
+                      { $ifNull: ['$dateObj', false] },
+                      { $dateToString: { format: '%Y-%m-%d', date: '$dateObj' } },
+                      '',
+                    ],
+                  },
+                },
+              },
+              { $match: { dateStr: { $gte: startDateStr, $lte: todayStr } } },
+              { $group: { _id: '$dateStr', sales: { $sum: '$amount' } } },
+            ],
+          },
+        },
+      ]),
+      Expense.aggregate([
+        { $match: { ...shopMatch, date: { $gte: startDateStr, $lte: todayStr } } },
+        { $group: { _id: '$date', expenses: { $sum: { $ifNull: ['$amount', 0] } } } },
+      ]),
+      Order.find(shopMatch)
+        .select('orderNumber tokenNumber customerName status deliveryDate grandTotal paidAmount pendingAmount balanceDue paymentStatus createdAt')
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .lean(),
+    ]);
 
-      weeklyData.push({ day: dayName, date: dateStr, sales: daySales, expenses: dayExp });
+    const facets = orderAggResult[0] || {};
+    const totals = facets.totals?.[0] || { totalOrders: 0, totalPending: 0, ordersDueToday: 0 };
+
+    const salesMap = new Map();
+    for (const row of [...(facets.salesByDayFromPayments || []), ...(facets.salesByDayLegacy || [])]) {
+      salesMap.set(row._id, (salesMap.get(row._id) || 0) + (row.sales || 0));
     }
 
-    // Status distribution
-    const statusCounts = {};
-    orders.forEach(o => { statusCounts[o.status] = (statusCounts[o.status] || 0) + 1; });
-    const statusDistribution = Object.entries(statusCounts).map(([name, value]) => ({ name, value }));
+    const expMap = new Map();
+    for (const row of expenseAggResult || []) {
+      expMap.set(row._id, row.expenses || 0);
+    }
+
+    const weeklyData = weekDates.map(({ day, date }) => ({
+      day,
+      date,
+      sales: salesMap.get(date) || 0,
+      expenses: expMap.get(date) || 0,
+    }));
+
+    const statusDistribution = (facets.statusCounts || []).map((row) => ({
+      name: row._id,
+      value: row.value,
+    }));
 
     res.json({
       success: true,
       data: {
-        todaySales,
-        totalPending,
-        ordersDueToday: dueToday,
-        todayExpenses,
-        totalOrders: orders.length,
+        todaySales: salesMap.get(todayStr) || 0,
+        totalPending: totals.totalPending || 0,
+        ordersDueToday: totals.ordersDueToday || 0,
+        todayExpenses: expMap.get(todayStr) || 0,
+        totalOrders: totals.totalOrders || 0,
         weeklyData,
         statusDistribution,
-        recentOrders: orders.slice(0, 8),
+        recentOrders,
       },
     });
   } catch (err) {

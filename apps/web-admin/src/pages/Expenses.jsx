@@ -1,12 +1,13 @@
 import { useState, useMemo, useEffect } from 'react';
 import {
   Wallet, Plus, Search, Filter, TrendingDown, TrendingUp, Calendar,
-  Tag, Image, Repeat, Trash2, Edit, CheckCircle, X, Download, ArrowDownRight, ArrowUpRight, DollarSign
+  Tag, Image, Repeat, Trash2, Edit, CheckCircle, X, Download, ArrowDownRight, ArrowUpRight, DollarSign, Sparkles
 } from 'lucide-react';
 import useAppStore from '../store/appStore';
 import useLanguageStore from '../store/languageStore';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, PAYMENT_MODES } from '../constants';
 import { exportExpensesExcel } from '../utils/generateReportExcel';
+import Pagination from '../components/Pagination';
 import './Expenses.css';
 
 const formatINR = (a) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 }).format(a || 0);
@@ -43,6 +44,12 @@ export default function Expenses() {
   const [typeFilter, setTypeFilter] = useState('all'); // 'all' | 'expense' | 'income'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, typeFilter, categoryFilter]);
 
   // Modal State
   const [entryType, setEntryType] = useState('expense'); // 'expense' | 'income'
@@ -180,13 +187,13 @@ export default function Expenses() {
             className={`expenses__type-tab expenses__type-tab--expense ${typeFilter === 'expense' ? 'active' : ''}`}
             onClick={() => { setTypeFilter('expense'); setCategoryFilter('all'); }}
           >
-            💸 {t('expensesOnly', 'Expenses Only (खर्चे)')}
+            <ArrowDownRight size={13} /> {t('expensesOnly', 'Expenses Only (खर्चे)')}
           </button>
           <button
             className={`expenses__type-tab expenses__type-tab--income ${typeFilter === 'income' ? 'active' : ''}`}
             onClick={() => { setTypeFilter('income'); setCategoryFilter('all'); }}
           >
-            💰 {t('incomeOnly', 'Extra Income Only (अतिरिक्त आय)')}
+            <ArrowUpRight size={13} /> {t('incomeOnly', 'Extra Income Only (अतिरिक्त आय)')}
           </button>
         </div>
 
@@ -237,75 +244,91 @@ export default function Expenses() {
             className={`expenses__cat-btn expenses__cat-btn--inc ${categoryFilter === cat.value ? 'expenses__cat-btn--active-inc' : ''}`}
             onClick={() => setCategoryFilter(cat.value)}
           >
-            ✨ {getCatLabel(cat.value, true, language)}
+            <Sparkles size={12} /> {getCatLabel(cat.value, true, language)}
           </button>
         ))}
       </div>
 
       {/* Table */}
       <div className="expenses__table-card">
-        <table className="expenses__table">
-          <thead>
-            <tr>
-              <th>{t('dateCol', 'DATE')}</th>
-              <th>{t('typeCol', 'TYPE')}</th>
-              <th>{t('descCol', 'DESCRIPTION')}</th>
-              <th>{t('catCol', 'CATEGORY')}</th>
-              <th>{t('modeCol', 'MODE')}</th>
-              <th>{t('recurringCol', 'RECURRING')}</th>
-              <th style={{ textAlign: 'right' }}>{t('amountCol', 'AMOUNT')}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredExpenses.length === 0 ? (
+        <div className="expenses__table-wrapper">
+          <table className="expenses__table">
+            <thead>
               <tr>
-                <td colSpan={8} className="expenses__empty">
-                  <Wallet size={36} />
-                  <p>{language === 'hi' ? 'कोई रिकॉर्ड नहीं मिला' : 'No expenses or income entries found'}</p>
-                </td>
+                <th>{t('dateCol', 'DATE')}</th>
+                <th>{t('typeCol', 'TYPE')}</th>
+                <th>{t('descCol', 'DESCRIPTION')}</th>
+                <th>{t('catCol', 'CATEGORY')}</th>
+                <th>{t('modeCol', 'MODE')}</th>
+                <th>{t('recurringCol', 'RECURRING')}</th>
+                <th style={{ textAlign: 'right' }}>{t('amountCol', 'AMOUNT')}</th>
+                <th></th>
               </tr>
-            ) : (
-              filteredExpenses.map(item => {
-                const isIncome = item.type === 'income';
-                return (
-                  <tr key={item._id} className={`expenses__row ${isIncome ? 'expenses__row--income' : ''}`}>
-                    <td>{new Date(item.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
-                    <td>
-                      <span className={`expenses__type-badge ${isIncome ? 'expenses__type-badge--income' : 'expenses__type-badge--expense'}`}>
-                        {isIncome ? 'INCOME' : 'EXPENSE'}
-                      </span>
-                    </td>
-                    <td className="expenses__desc">
-                      <strong>{item.description}</strong>
-                    </td>
-                    <td>
-                      <span className={`expenses__cat-badge ${isIncome ? 'expenses__cat-badge--income' : ''}`}>
-                        {getCatLabel(item.category, isIncome, language)}
-                      </span>
-                    </td>
-                    <td><span className="expenses__mode">{item.paymentMode.toUpperCase()}</span></td>
-                    <td>
-                      {item.isRecurringMonthly ? (
-                        <span className="expenses__recurring"><Repeat size={12} /> Monthly</span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className={`expenses__amount ${isIncome ? 'expenses__amount--income' : 'expenses__amount--expense'}`} style={{ textAlign: 'right' }}>
-                      {isIncome ? '+' : '-'}{formatINR(item.amount)}
-                    </td>
-                    <td>
-                      <button className="expenses__del-btn" onClick={() => handleDeleteEntry(item._id)} title="Delete entry">
-                        <Trash2 size={15} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {filteredExpenses.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="expenses__empty">
+                    <Wallet size={36} />
+                    <p>{language === 'hi' ? 'कोई रिकॉर्ड नहीं मिला' : 'No expenses or income entries found'}</p>
+                  </td>
+                </tr>
+              ) : (
+                filteredExpenses
+                  .slice(
+                    (Math.min(currentPage, Math.max(1, Math.ceil(filteredExpenses.length / pageSize))) - 1) * pageSize,
+                    Math.min(currentPage, Math.max(1, Math.ceil(filteredExpenses.length / pageSize))) * pageSize
+                  )
+                  .map(item => {
+                  const isIncome = item.type === 'income';
+                  return (
+                    <tr key={item._id} className={`expenses__row ${isIncome ? 'expenses__row--income' : ''}`}>
+                      <td>{new Date(item.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
+                      <td>
+                        <span className={`expenses__type-badge ${isIncome ? 'expenses__type-badge--income' : 'expenses__type-badge--expense'}`}>
+                          {isIncome ? 'INCOME' : 'EXPENSE'}
+                        </span>
+                      </td>
+                      <td className="expenses__desc">
+                        <strong>{item.description}</strong>
+                      </td>
+                      <td>
+                        <span className={`expenses__cat-badge ${isIncome ? 'expenses__cat-badge--income' : ''}`}>
+                          {getCatLabel(item.category, isIncome, language)}
+                        </span>
+                      </td>
+                      <td><span className="expenses__mode">{item.paymentMode.toUpperCase()}</span></td>
+                      <td>
+                        {item.isRecurringMonthly ? (
+                          <span className="expenses__recurring"><Repeat size={12} /> Monthly</span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className={`expenses__amount ${isIncome ? 'expenses__amount--income' : 'expenses__amount--expense'}`} style={{ textAlign: 'right' }}>
+                        {isIncome ? '+' : '-'}{formatINR(item.amount)}
+                      </td>
+                      <td>
+                        <button className="expenses__del-btn" onClick={() => handleDeleteEntry(item._id)} title="Delete entry">
+                          <Trash2 size={15} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+        <Pagination
+          currentPage={Math.min(currentPage, Math.max(1, Math.ceil(filteredExpenses.length / pageSize)))}
+          pageSize={pageSize}
+          totalItems={filteredExpenses.length}
+          pageSizeOptions={[10, 20]}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(size) => { setPageSize(size); setCurrentPage(1); }}
+          itemLabel="entries"
+        />
       </div>
 
       {/* Add Entry Modal */}
@@ -313,7 +336,13 @@ export default function Expenses() {
         <div className="modal-overlay" onClick={() => setShowAddModal(false)}>
           <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()}>
             <div className="modal__header">
-              <h2>{entryType === 'income' ? (language === 'hi' ? '💰 अतिरिक्त आय जोड़ें' : '💰 Add Extra Shop Income') : (language === 'hi' ? '💸 नया खर्चा दर्ज करें' : '💸 Record Shop Expense')}</h2>
+              <h2 style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                {entryType === 'income' ? (
+                  <><ArrowUpRight size={18} style={{ color: '#16a34a' }} /> {language === 'hi' ? 'अतिरिक्त आय जोड़ें' : 'Add Extra Shop Income'}</>
+                ) : (
+                  <><ArrowDownRight size={18} style={{ color: '#dc2626' }} /> {language === 'hi' ? 'नया खर्चा दर्ज करें' : 'Record Shop Expense'}</>
+                )}
+              </h2>
               <button className="modal__close" onClick={() => setShowAddModal(false)}><X size={20} /></button>
             </div>
 
@@ -327,7 +356,7 @@ export default function Expenses() {
                   setNewEntry(prev => ({ ...prev, category: 'shop' }));
                 }}
               >
-                💸 {language === 'hi' ? 'दुकान का खर्च (Expense)' : 'Shop Expense'}
+                <ArrowDownRight size={14} /> {language === 'hi' ? 'दुकान का खर्च (Expense)' : 'Shop Expense'}
               </button>
               <button
                 type="button"
@@ -337,7 +366,7 @@ export default function Expenses() {
                   setNewEntry(prev => ({ ...prev, category: 'small_tasks' }));
                 }}
               >
-                💰 {language === 'hi' ? 'अतिरिक्त आय (Extra Income)' : 'Extra Income'}
+                <ArrowUpRight size={14} /> {language === 'hi' ? 'अतिरिक्त आय (Extra Income)' : 'Extra Income'}
               </button>
             </div>
 

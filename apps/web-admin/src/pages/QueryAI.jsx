@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Send, Bot, User, Sparkles, HelpCircle, ArrowRight, Printer, Download, FileText } from 'lucide-react';
+import { Send, Bot, User, Cpu, ArrowRight, Printer, FileText, RotateCcw } from 'lucide-react';
 import useAppStore from '../store/appStore';
 import useCustomerStore from '../store/customerStore';
 import useSettingsStore from '../store/settingsStore';
@@ -18,21 +18,21 @@ const DEFAULT_SUGGESTIONS = [
   'Dukaan mein kitne ready kapde hain',
 ];
 
+const INITIAL_BOT_MESSAGE = () => ({
+  sender: 'bot',
+  message: 'Namaste! Main aapka DARJI Assistant hoon. Dukaan ki sales, profit, pending payments ya customer naap se juda koi bhi sawal poochhein (Hindi / English).',
+  details: null,
+  suggestions: DEFAULT_SUGGESTIONS,
+  timestamp: new Date(),
+});
+
 export default function QueryAI() {
   const { orders, expenses } = useAppStore();
   const { customers } = useCustomerStore();
   const { shopInfo } = useSettingsStore();
 
   const [input, setInput] = useState('');
-  const [chatHistory, setChatHistory] = useState([
-    {
-      sender: 'bot',
-      message: 'Namaste! Main aapka DARJI Smart Assistant hoon. Aap muzse dukaan ka koi bhi sawal poochh sakte hain (Hindi/English).',
-      details: null,
-      suggestions: DEFAULT_SUGGESTIONS,
-      timestamp: new Date(),
-    },
-  ]);
+  const [chatHistory, setChatHistory] = useState([INITIAL_BOT_MESSAGE()]);
 
   const handleSend = (textToSend) => {
     const query = textToSend || input;
@@ -66,6 +66,11 @@ export default function QueryAI() {
     }
   };
 
+  const handleReset = () => {
+    setChatHistory([INITIAL_BOT_MESSAGE()]);
+    setInput('');
+  };
+
   const handleDownloadReportPDF = (reportData) => {
     if (!reportData) return;
     printSalesReportHTML(reportData);
@@ -75,13 +80,24 @@ export default function QueryAI() {
     <div className="query-ai">
       <div className="query-ai__banner">
         <div className="query-ai__banner-info">
-          <Sparkles className="query-ai__banner-icon" size={24} />
+          <div className="query-ai__banner-icon-wrap">
+            <Cpu size={20} />
+          </div>
           <div>
-            <h3>DARJI Local Query Assistant</h3>
-            <p>100% offline rule-based NLU · Zero API cost · Instant financial & order answers</p>
+            <h3>DARJI Business Assistant</h3>
+            <p>Offline query engine · Zero API bandwidth · Instant sales, order & payment answers</p>
           </div>
         </div>
-        <span className="query-ai__badge">⚡ Local Engine</span>
+        <div className="query-ai__banner-actions">
+          <span className="query-ai__badge">
+            <span className="query-ai__badge-dot" /> Local Engine
+          </span>
+          {chatHistory.length > 1 && (
+            <button type="button" className="query-ai__reset-btn" onClick={handleReset} title="New chat">
+              <RotateCcw size={14} /> Clear
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="query-ai__chat-card">
@@ -89,13 +105,12 @@ export default function QueryAI() {
           {chatHistory.map((msg, index) => (
             <div key={index} className={`query-ai__message query-ai__message--${msg.sender} animate-fade-in-up`}>
               <div className="query-ai__avatar">
-                {msg.sender === 'bot' ? <Bot size={18} /> : <User size={18} />}
+                {msg.sender === 'bot' ? <Bot size={16} /> : <User size={16} />}
               </div>
               <div className="query-ai__content">
                 <div className="query-ai__bubble">
                   <p>{msg.message}</p>
 
-                  {/* Details Card */}
                   {msg.details && (
                     <div className="query-ai__details">
                       {msg.details.map((d, i) => (
@@ -107,39 +122,27 @@ export default function QueryAI() {
                     </div>
                   )}
 
-                  {/* Download PDF Action Button */}
                   {msg.reportData && (
-                    <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid rgba(255, 255, 255, 0.15)' }}>
+                    <div className="query-ai__report-action">
                       <button
+                        type="button"
+                        className="query-ai__pdf-btn"
                         onClick={() => handleDownloadReportPDF(msg.reportData)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          background: '#F59E0B',
-                          color: '#000000',
-                          border: 'none',
-                          padding: '8px 14px',
-                          borderRadius: '8px',
-                          fontWeight: 800,
-                          fontSize: '12px',
-                          cursor: 'pointer',
-                          boxShadow: '0 2px 8px rgba(245, 158, 11, 0.3)',
-                          transition: 'all 0.2s ease',
-                        }}
                       >
-                        <Printer size={15} /> 📄 Download / Print Sales Report (PDF)
+                        <Printer size={14} />
+                        <FileText size={14} />
+                        <span>Download / Print Sales Report (PDF)</span>
                       </button>
                     </div>
                   )}
                 </div>
 
-                {/* Quick suggestions */}
                 {msg.suggestions && msg.suggestions.length > 0 && (
                   <div className="query-ai__suggestions">
                     {msg.suggestions.map((sug, i) => (
-                      <button key={i} className="query-ai__sug-btn" onClick={() => handleSend(sug)}>
-                        {sug} <ArrowRight size={12} />
+                      <button key={i} type="button" className="query-ai__sug-btn" onClick={() => handleSend(sug)}>
+                        <span>{sug}</span>
+                        <ArrowRight size={12} />
                       </button>
                     ))}
                   </div>
@@ -152,18 +155,23 @@ export default function QueryAI() {
           ))}
         </div>
 
-        {/* Input Bar */}
         <div className="query-ai__input-bar">
           <input
             type="text"
-            placeholder="Poochhein (e.g. Sales report PDF, Rahul ka naap, Aaj ka sales, Ready orders)..."
+            placeholder="Ask about sales, profit, pending payments, ready orders, or customer measurements..."
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             className="query-ai__input"
           />
-          <button className="query-ai__send-btn" onClick={() => handleSend()} disabled={!input.trim()}>
-            <Send size={18} />
+          <button
+            type="button"
+            className="query-ai__send-btn"
+            onClick={() => handleSend()}
+            disabled={!input.trim()}
+            aria-label="Send query"
+          >
+            <Send size={16} />
           </button>
         </div>
       </div>

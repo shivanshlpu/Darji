@@ -19,4 +19,8 @@ const measurementSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// High-performance indexes for customer measurement lookups & version checks
+measurementSchema.index({ customerId: 1, category: 1, isDeleted: 1, version: -1 });
+measurementSchema.index({ shopId: 1, customerId: 1, isDeleted: 1 });
+
 export default mongoose.model('Measurement', measurementSchema);

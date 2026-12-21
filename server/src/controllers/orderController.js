@@ -3,7 +3,59 @@ import Order from '../models/Order.js';
 import Customer from '../models/Customer.js';
 import Measurement from '../models/Measurement.js';
 import Shop from '../models/Shop.js';
+import Counter from '../models/Counter.js';
 import { sendWhatsappMessage } from '../services/whatsapp.service.js';
+
+async function getMaxExistingNumericSuffix(query, field, pattern) {
+  const docs = await Order.find(query).select(field).lean();
+  let maxNum = 0;
+  for (const doc of docs) {
+    const raw = doc[field];
+    if (typeof raw !== 'string') continue;
+    const match = raw.match(pattern);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return maxNum;
+}
+
+    // Atomic per-shop counter seeded from max existing sequence (safe after hard deletes)
+async function getNextAtomicSequence(shopId, periodKey, maxSeqFn) {
+  let counter = await Counter.findOneAndUpdate(
+    { shopId, periodKey },
+    { $inc: { seq: 1 } },
+    { new: true, upsert: true }
+  );
+
+  // If counter was just created on a shop with existing orders, jump past max existing sequence once
+  if (counter.seq === 1 && typeof maxSeqFn === 'function') {
+    const existingMax = await maxSeqFn();
+    if (existingMax >= 1) {
+      counter = await Counter.findOneAndUpdate(
+        { shopId, periodKey, seq: { $lt: existingMax + 1 } },
+        { $set: { seq: existingMax + 1 } },
+        { new: true }
+      ) || await Counter.findOneAndUpdate(
+        { shopId, periodKey },
+        { $inc: { seq: 1 } },
+        { new: true }
+      );
+    }
+  }
+
+  return counter.seq;
+}
+
+const ORDER_BLOCKED_FIELDS = new Set(['_id', 'shopId', 'isDeleted', 'syncVersion', 'createdAt', 'updatedAt', '__v']);
+function stripBlockedOrderFields(body = {}) {
+  const clean = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (!ORDER_BLOCKED_FIELDS.has(k)) clean[k] = v;
+  }
+  return clean;
+}
 
 const ALLOWED_TRANSITIONS = {
   pending: ['preparing', 'cutting', 'stitching', 'trial', 'ready', 'completed', 'delivered', 'cancelled'],
@@ -54,7 +106,7 @@ export async function sendThankYouWhatsAppNotification(order) {
 
 export const getOrders = async (req, res) => {
   try {
-    const { status, paymentStatus, customerId } = req.query;
+    const { status, paymentStatus, customerId, page, limit } = req.query;
     const query = { isDeleted: false };
     if (req.shopId) query.shopId = req.shopId;
 
@@ -70,11 +122,29 @@ export const getOrders = async (req, res) => {
     if (paymentStatus && paymentStatus !== 'all') query.paymentStatus = paymentStatus;
     if (customerId) query.customerId = customerId;
 
-    const orders = await Order.find(query)
+    let orderQuery = Order.find(query)
       .populate('customerId', 'name mobile phone address')
-      .sort({ createdAt: -1 })
-      .lean();
-    res.json({ success: true, count: orders.length, data: orders });
+      .sort({ createdAt: -1 });
+
+    // Optional backward-compatible pagination (?page=1&limit=50)
+    const pageNum = parseInt(page, 10);
+    const limitNum = parseInt(limit, 10);
+    const isPaginated = Number.isFinite(pageNum) && pageNum > 0 && Number.isFinite(limitNum) && limitNum > 0;
+    let total = null;
+
+    if (isPaginated) {
+      const safeLimit = Math.min(limitNum, 200);
+      total = await Order.countDocuments(query);
+      orderQuery = orderQuery.skip((pageNum - 1) * safeLimit).limit(safeLimit);
+    }
+
+    const orders = await orderQuery.lean();
+    res.json({
+      success: true,
+      count: orders.length,
+      ...(isPaginated ? { page: pageNum, limit: Math.min(limitNum, 200), total } : {}),
+      data: orders,
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -140,29 +210,49 @@ export const createOrder = async (req, res) => {
       }
     }
 
-    // 3. Resolve Unique Order Number & Token Number (Avoid duplicate key errors)
+    // 3. Resolve Unique Order Number & Token Number via Atomic Counter (race-condition safe)
+    const currentYear = new Date().getFullYear();
     let orderNumber = body.orderNumber;
     if (orderNumber) {
-      const existing = await Order.findOne({ orderNumber, isDeleted: false });
+      const existing = await Order.findOne({ orderNumber, isDeleted: false }).select('_id').lean();
       if (existing) orderNumber = null;
     }
 
     if (!orderNumber) {
-      const count = await Order.countDocuments({});
-      let seq = count + 1;
-      orderNumber = `ORD-${new Date().getFullYear()}-${String(seq).padStart(6, '0')}`;
-      let exists = await Order.findOne({ orderNumber });
+      const yearPrefix = new RegExp(`^ORD-${currentYear}-(\\d+)$`);
+      let seq = await getNextAtomicSequence(
+        shopId,
+        `order-${currentYear}`,
+        () => getMaxExistingNumericSuffix({ orderNumber: yearPrefix }, 'orderNumber', yearPrefix)
+      );
+      orderNumber = `ORD-${currentYear}-${String(seq).padStart(6, '0')}`;
+      // Guard in case a legacy manual orderNumber collides
+      let exists = await Order.findOne({ orderNumber }).select('_id').lean();
       while (exists) {
-        seq++;
-        orderNumber = `ORD-${new Date().getFullYear()}-${String(seq).padStart(6, '0')}`;
-        exists = await Order.findOne({ orderNumber });
+        seq = await getNextAtomicSequence(shopId, `order-${currentYear}`);
+        orderNumber = `ORD-${currentYear}-${String(seq).padStart(6, '0')}`;
+        exists = await Order.findOne({ orderNumber }).select('_id').lean();
       }
     }
 
     let tokenNumber = body.tokenNumber;
     if (!tokenNumber) {
-      const count = await Order.countDocuments({});
-      tokenNumber = `T-${101 + count}`;
+      const tokenPattern = /^T-(\d+)$/;
+      let tokenSeq = await getNextAtomicSequence(
+        shopId,
+        'token-main',
+        async () => {
+          const maxNum = await getMaxExistingNumericSuffix({ shopId }, 'tokenNumber', tokenPattern);
+          return maxNum >= 100 ? maxNum - 100 : 0;
+        }
+      );
+      tokenNumber = `T-${100 + tokenSeq}`;
+      let tokenExists = await Order.findOne({ shopId, tokenNumber }).select('_id').lean();
+      while (tokenExists) {
+        tokenSeq = await getNextAtomicSequence(shopId, 'token-main');
+        tokenNumber = `T-${100 + tokenSeq}`;
+        tokenExists = await Order.findOne({ shopId, tokenNumber }).select('_id').lean();
+      }
     }
 
     // 4. Sanitize Items Payload
@@ -296,7 +386,8 @@ export const updateOrder = async (req, res) => {
     const balanceDue = Math.max(0, grandTotal - advancePaid);
     const paymentStatus = balanceDue <= 0 ? 'paid' : advancePaid > 0 ? 'partial' : 'unpaid';
 
-    Object.assign(order, req.body, {
+    const safeBody = stripBlockedOrderFields(req.body);
+    Object.assign(order, safeBody, {
       items,
       subtotal,
       discount,
@@ -349,6 +440,22 @@ export const updateOrder = async (req, res) => {
 
             const latestVer = existingMeas.length > 0 ? (existingMeas[0].version || 0) : 0;
             const prevVerId = existingMeas.length > 0 ? existingMeas[0]._id : null;
+
+            // Skip creating duplicate measurement versions when nothing actually changed
+            const normalizeObj = (obj) => {
+              if (!obj) return {};
+              const plain = obj instanceof Map ? Object.fromEntries(obj) : (obj.toObject ? obj.toObject() : obj);
+              return Object.keys(plain)
+                .sort()
+                .reduce((acc, k) => {
+                  const val = plain[k];
+                  if (val !== '' && val !== null && val !== undefined) acc[k] = String(val).trim();
+                  return acc;
+                }, {});
+            };
+            const prevFieldsJson = existingMeas.length > 0 ? JSON.stringify(normalizeObj(existingMeas[0].fields)) : '';
+            const nextFieldsJson = JSON.stringify(normalizeObj(item.measurements));
+            if (prevFieldsJson === nextFieldsJson) continue;
 
             await Measurement.create({
               shopId: order.shopId || '6a738b5176dab967966f9041',

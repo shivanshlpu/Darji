@@ -11,7 +11,7 @@
     "allowArbitraryExtensions": true,
     "strict": false,
     "noEmit": true,
-    "ignoreDeprecations": "5.0",
+    "ignoreDeprecations": "6.0",
     "baseUrl": ".",
     "paths": {
       "*": ["apps/web-admin/node_modules/*"]

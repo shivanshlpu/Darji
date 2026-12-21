@@ -739,7 +739,12 @@ export default function Orders() {
         gender: 'male',
         tags: ['Walk-in'],
       };
-      addCustomer(newCustObj);
+      try {
+        await addCustomer(newCustObj);
+      } catch (err) {
+        alert(err?.message || 'Could not create customer. Please check the mobile number and try again.');
+        return;
+      }
       custId = newCustObj._id;
       custName = newCustObj.name;
       custMobile = newCustObj.mobile;

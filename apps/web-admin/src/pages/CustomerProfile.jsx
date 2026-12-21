@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Phone, MessageCircle, MapPin, Calendar, IndianRupee,
-  Edit, Ruler, ClipboardList, CreditCard, Clock, Plus, ChevronDown, ChevronUp, History, Camera,
+  Edit, Ruler, ClipboardList, CreditCard, Clock, Plus, ChevronDown, ChevronUp, History,
   FileText, Download
 } from 'lucide-react';
 import useCustomerStore from '../store/customerStore';
@@ -10,7 +10,6 @@ import useAppStore from '../store/appStore';
 import useMeasurementStore from '../store/measurementStore';
 import useSettingsStore from '../store/settingsStore';
 import { generateCustomerPDF } from '../utils/generateCustomerPDF';
-import { compressImage } from '../utils/imageCompressor';
 import { MEASUREMENT_CATEGORIES, ORDER_STATUSES, PAYMENT_STATUSES, getCategoryConfig } from '../constants';
 import PaymentHistoryModal from '../components/PaymentHistoryModal';
 import './CustomerProfile.css';
@@ -39,18 +38,6 @@ export default function CustomerProfile() {
   const [measurementFields, setMeasurementFields] = useState({});
   const [customKeyName, setCustomKeyName] = useState('');
   const [customKeyValue, setCustomKeyValue] = useState('');
-
-  const handlePhotoChange = async (e) => {
-    const file = e.target.files[0];
-    if (file && customer) {
-      try {
-        const compressed = await compressImage(file, 400, 400, 0.85);
-        await updateCustomer(customer._id, { photoUrl: compressed });
-      } catch (err) {
-        console.error('Failed to update customer photo:', err);
-      }
-    }
-  };
   const [expandedHistory, setExpandedHistory] = useState(null);
 
   const customer = useMemo(() => customers.find(c => c._id === id), [id, customers]);
@@ -158,16 +145,8 @@ export default function CustomerProfile() {
       {/* Customer Info Card */}
       <div className="profile__hero">
         <div className="profile__hero-left">
-          <div className="profile__avatar" data-gender={customer.gender} title="Click to upload customer photo">
-            {customer.photoUrl ? (
-              <img src={customer.photoUrl} alt={customer.name} />
-            ) : (
-              customer.name.charAt(0)
-            )}
-            <label className="profile__avatar-overlay">
-              <Camera size={16} />
-              <input type="file" accept="image/*" onChange={handlePhotoChange} hidden />
-            </label>
+          <div className="profile__avatar" data-gender={customer.gender}>
+            {customer.name ? customer.name.charAt(0).toUpperCase() : 'C'}
           </div>
           <div className="profile__info">
             <h1 className="profile__name">{customer.name}</h1>

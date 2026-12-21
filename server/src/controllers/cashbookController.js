@@ -1,48 +1,90 @@
+import mongoose from 'mongoose';
 import Cashbook from '../models/Cashbook.js';
 import Order from '../models/Order.js';
 import Expense from '../models/Expense.js';
 
-function getSalesForDate(orders, dateStr) {
-  let cash = 0;
-  let online = 0;
+async function aggregateSalesForDate(shopId, dateStr) {
+  const shopMatch = shopId && mongoose.Types.ObjectId.isValid(shopId)
+    ? { shopId: new mongoose.Types.ObjectId(shopId), isDeleted: false }
+    : { isDeleted: false };
 
-  for (const o of orders) {
-    if (Array.isArray(o.payments) && o.payments.length > 0) {
-      for (const p of o.payments) {
-        const pDateStr = p.date ? new Date(p.date).toISOString().slice(0, 10) : '';
-        if (pDateStr === dateStr) {
-          const amt = Number(p.amount) || 0;
-          if (p.mode === 'cash') {
-            cash += amt;
-          } else {
-            online += amt;
-          }
-        }
-      }
-    } else {
-      // Legacy order fallback
-      const legacyDate = o.orderDate ? new Date(o.orderDate) : (o.createdAt ? new Date(o.createdAt) : null);
-      if (legacyDate && legacyDate.toISOString().slice(0, 10) === dateStr) {
-        const amt = Number(o.paidAmount) || Number(o.advancePaid) || 0;
-        cash += amt;
-      }
-    }
-  }
+  const [res] = await Order.aggregate([
+    { $match: shopMatch },
+    {
+      $facet: {
+        fromPayments: [
+          { $match: { 'payments.0': { $exists: true } } },
+          { $unwind: '$payments' },
+          {
+            $project: {
+              amount: { $ifNull: ['$payments.amount', 0] },
+              mode: { $ifNull: ['$payments.mode', 'cash'] },
+              dateStr: {
+                $cond: [
+                  { $ifNull: ['$payments.date', false] },
+                  { $dateToString: { format: '%Y-%m-%d', date: '$payments.date' } },
+                  '',
+                ],
+              },
+            },
+          },
+          { $match: { dateStr } },
+          {
+            $group: {
+              _id: null,
+              cash: { $sum: { $cond: [{ $eq: ['$mode', 'cash'] }, '$amount', 0] } },
+              online: { $sum: { $cond: [{ $ne: ['$mode', 'cash'] }, '$amount', 0] } },
+            },
+          },
+        ],
+        fromLegacy: [
+          { $match: { 'payments.0': { $exists: false } } },
+          {
+            $project: {
+              amount: { $ifNull: ['$paidAmount', { $ifNull: ['$advancePaid', 0] }] },
+              dateObj: { $ifNull: ['$orderDate', '$createdAt'] },
+            },
+          },
+          {
+            $project: {
+              amount: 1,
+              dateStr: {
+                $cond: [
+                  { $ifNull: ['$dateObj', false] },
+                  { $dateToString: { format: '%Y-%m-%d', date: '$dateObj' } },
+                  '',
+                ],
+              },
+            },
+          },
+          { $match: { dateStr } },
+          { $group: { _id: null, cash: { $sum: '$amount' } } },
+        ],
+      },
+    },
+  ]);
 
-  return { cashSales: cash, onlineSales: online };
+  const payRow = res?.fromPayments?.[0] || { cash: 0, online: 0 };
+  const legacyRow = res?.fromLegacy?.[0] || { cash: 0 };
+  return {
+    cashSales: (payRow.cash || 0) + (legacyRow.cash || 0),
+    onlineSales: payRow.online || 0,
+  };
 }
 
 export const getCashbookByDate = async (req, res) => {
   try {
     const date = req.params.date || new Date().toISOString().slice(0, 10);
 
-    const existing = await Cashbook.findOne({ shopId: req.shopId, date, isDeleted: false });
+    const [existing, sales, todayExpenses] = await Promise.all([
+      Cashbook.findOne({ shopId: req.shopId, date, isDeleted: false }).lean(),
+      aggregateSalesForDate(req.shopId, date),
+      Expense.find({ shopId: req.shopId, date, paymentMode: 'cash', isDeleted: false })
+        .select('type amount')
+        .lean(),
+    ]);
 
-    // Compute live formula (Section 7.5) from actual payments received on this date
-    const allOrders = await Order.find({ shopId: req.shopId, isDeleted: false });
-    const { cashSales, onlineSales } = getSalesForDate(allOrders, date);
-
-    const todayExpenses = await Expense.find({ shopId: req.shopId, date, paymentMode: 'cash', isDeleted: false });
+    const { cashSales, onlineSales } = sales;
     const totalExpenses = todayExpenses.filter(e => e.type !== 'income').reduce((s, e) => s + e.amount, 0);
     const totalExtraCashIncome = todayExpenses.filter(e => e.type === 'income').reduce((s, e) => s + e.amount, 0);
 
@@ -73,10 +115,13 @@ export const closeCashbook = async (req, res) => {
   try {
     const { date, openingCash, closingCashActual, mismatchReason } = req.body;
 
-    const allOrders = await Order.find({ shopId: req.shopId, isDeleted: false });
-    const { cashSales } = getSalesForDate(allOrders, date);
+    const [{ cashSales }, todayExpenses] = await Promise.all([
+      aggregateSalesForDate(req.shopId, date),
+      Expense.find({ shopId: req.shopId, date, paymentMode: 'cash', isDeleted: false })
+        .select('type amount')
+        .lean(),
+    ]);
 
-    const todayExpenses = await Expense.find({ shopId: req.shopId, date, paymentMode: 'cash', isDeleted: false });
     const totalExpenses = todayExpenses.filter(e => e.type !== 'income').reduce((s, e) => s + e.amount, 0);
     const totalExtraCashIncome = todayExpenses.filter(e => e.type === 'income').reduce((s, e) => s + e.amount, 0);
 
@@ -91,10 +136,11 @@ export const closeCashbook = async (req, res) => {
     }
 
     const cashbook = await Cashbook.findOneAndUpdate(
-      { shopId: req.shopId, date },
+      { shopId: req.shopId, date, isDeleted: false },
       {
         shopId: req.shopId,
         date,
+        isDeleted: false,
         openingCash,
         cashSales,
         totalExpenses,

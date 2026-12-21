@@ -54,7 +54,6 @@ export default function PendingPaymentsModal({ isOpen, onClose }) {
           name: foundCust?.name || custNameStr || 'Customer',
           mobile: foundCust?.mobile || o.customerMobile || o.customerPhone || '+91 99999 99999',
           gender: foundCust?.gender || 'male',
-          photoUrl: foundCust?.photoUrl || null,
           totalPending: 0,
           pendingOrders: [],
         };
@@ -158,11 +157,7 @@ export default function PendingPaymentsModal({ isOpen, onClose }) {
                   <div className="pending-card__main">
                     <div className="pending-card__user">
                       <div className="pending-card__avatar" data-gender={cust.gender}>
-                        {cust.photoUrl ? (
-                          <img src={cust.photoUrl} alt={cust.name} />
-                        ) : (
-                          cust.name.charAt(0)
-                        )}
+                        {cust.name ? cust.name.charAt(0).toUpperCase() : 'C'}
                       </div>
                       <div>
                         <h4 className="pending-card__name">{cust.name}</h4>

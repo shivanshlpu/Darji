@@ -1,6 +1,7 @@
 import express from 'express';
 import { protect } from '../middleware/auth.js';
 import { auditLog } from '../middleware/audit.js';
+import { validateBody, loginSchema, customerCreateSchema, expenseCreateSchema } from '../middleware/validate.js';
 
 import { login, getMe, updatePassword } from '../controllers/authController.js';
 import { getCustomers, getCustomerById, createCustomer, updateCustomer, deleteCustomer, bulkDeleteCustomers } from '../controllers/customerController.js';
@@ -22,14 +23,14 @@ router.post('/system/clear-entry-data', protect, auditLog('System', 'CLEAR_ENTRY
 router.post('/system/backup', protect, auditLog('System', 'BACKUP_DATABASE'), generateFullDatabaseBackup);
 
 // Public Auth
-router.post('/auth/login', login);
+router.post('/auth/login', validateBody(loginSchema), login);
 router.get('/auth/me', protect, getMe);
 router.post('/auth/change-password', protect, updatePassword);
 
 // Customers
 router.get('/customers', protect, getCustomers);
 router.get('/customers/:id', protect, getCustomerById);
-router.post('/customers', protect, auditLog('Customer', 'CREATE'), createCustomer);
+router.post('/customers', protect, validateBody(customerCreateSchema), auditLog('Customer', 'CREATE'), createCustomer);
 router.put('/customers/:id', protect, auditLog('Customer', 'UPDATE'), updateCustomer);
 router.delete('/customers/:id', protect, auditLog('Customer', 'DELETE'), deleteCustomer);
 router.post('/customers/bulk-delete', protect, auditLog('Customer', 'BULK_DELETE'), bulkDeleteCustomers);
@@ -58,7 +59,7 @@ router.post('/orders/:id/invoice', protect, auditLog('Invoice', 'CREATE'), creat
 
 // Expenses
 router.get('/expenses', protect, getExpenses);
-router.post('/expenses', protect, auditLog('Expense', 'CREATE'), createExpense);
+router.post('/expenses', protect, validateBody(expenseCreateSchema), auditLog('Expense', 'CREATE'), createExpense);
 router.delete('/expenses/:id', protect, auditLog('Expense', 'DELETE'), deleteExpense);
 
 // Cashbook

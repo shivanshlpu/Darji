@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Search, Bell, Sun, Moon, Menu, X, Eye, EyeOff, LogOut } from 'lucide-react';
+import { Search, Bell, Sun, Moon, Eye, EyeOff, LogOut, Package, IndianRupee, CheckCircle2, AlertTriangle, HardDrive } from 'lucide-react';
 import useThemeStore from '../../store/themeStore';
 import useAppStore from '../../store/appStore';
 import useAuthStore from '../../store/authStore';
 import usePrivacyStore from '../../store/privacyStore';
 import useLanguageStore from '../../store/languageStore';
 import ProfileModal from '../ProfileModal';
+import BackendStatusIndicator from '../BackendStatusIndicator';
 import './Topbar.css';
 
 export default function Topbar({ pageTitle }) {
@@ -41,12 +42,16 @@ export default function Topbar({ pageTitle }) {
     return () => document.removeEventListener('mousedown', handleClick);
   }, []);
 
-  const notifIcons = {
-    deliveryDue: '📦',
-    paymentPending: '💰',
-    orderReady: '✅',
-    overdue: '⚠️',
-    backupReminder: '💾',
+  const renderNotifIcon = (type) => {
+    const iconProps = { size: 16 };
+    switch (type) {
+      case 'deliveryDue': return <Package {...iconProps} />;
+      case 'paymentPending': return <IndianRupee {...iconProps} />;
+      case 'orderReady': return <CheckCircle2 {...iconProps} />;
+      case 'overdue': return <AlertTriangle {...iconProps} />;
+      case 'backupReminder': return <HardDrive {...iconProps} />;
+      default: return <Bell {...iconProps} />;
+    }
   };
 
   return (
@@ -66,6 +71,9 @@ export default function Topbar({ pageTitle }) {
           />
           <kbd className="topbar__search-kbd">⌘K</kbd>
         </div>
+
+        {/* Backend Live Status Indicator (Green/Red + Down Alert Popup) */}
+        <BackendStatusIndicator />
 
         {/* Privacy Hide/Unhide Financials Toggle */}
         <button
@@ -132,7 +140,7 @@ export default function Topbar({ pageTitle }) {
                       className={`topbar__notif-item ${!n.isRead ? 'topbar__notif-item--unread' : ''}`}
                       onClick={() => markNotificationRead(n._id)}
                     >
-                      <span className="topbar__notif-icon">{notifIcons[n.type] || '🔔'}</span>
+                      <span className="topbar__notif-icon">{renderNotifIcon(n.type)}</span>
                       <div className="topbar__notif-content">
                         <p>{n.payload.message}</p>
                         <small>{new Date(n.scheduledFor).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</small>

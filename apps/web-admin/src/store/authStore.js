@@ -1,5 +1,8 @@
 import { create } from 'zustand';
 import { api } from '../services/apiClient';
+import useAppStore from './appStore';
+import useCustomerStore from './customerStore';
+import useSettingsStore from './settingsStore';
 
 const storedUser = (() => {
   try {
@@ -148,6 +151,10 @@ const useAuthStore = create((set) => ({
     localStorage.removeItem('darji_cache_orders');
     localStorage.removeItem('darji_cache_customers');
     localStorage.removeItem('darji_cache_expenses');
+    localStorage.removeItem('darji_shop_settings');
+    useAppStore.getState().resetStore?.();
+    useCustomerStore.getState().resetStore?.();
+    useSettingsStore.getState().resetStore?.();
     set({ user: null, isAuthenticated: false });
   },
 

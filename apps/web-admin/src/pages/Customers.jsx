@@ -2,14 +2,14 @@ import { useState, useMemo, useEffect, useRef, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search, Plus, SortAsc, SortDesc, Phone, MessageCircle,
-  MoreVertical, Trash2, Eye, X, User, MapPin,
+  MoreVertical, Trash2, Eye, X, User, Users, MapPin,
   ChevronDown, ChevronUp, FileText, ClipboardList, ExternalLink, CheckSquare, Square
 } from 'lucide-react';
 import useCustomerStore from '../store/customerStore';
 import useAppStore from '../store/appStore';
 import useSettingsStore from '../store/settingsStore';
 import { generateCustomerPDF } from '../utils/generateCustomerPDF';
-import { compressImage } from '../utils/imageCompressor';
+import Pagination from '../components/Pagination';
 import './Customers.css';
 
 const formatINR = (amount) =>
@@ -46,6 +46,8 @@ export default function Customers() {
   const [menuOpen, setMenuOpen] = useState(null);
   const [expandedCustomerId, setExpandedCustomerId] = useState(null);
   const [selectedCustomerIds, setSelectedCustomerIds] = useState([]);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [deleteModal, setDeleteModal] = useState({
     isOpen: false,
     count: 0,
@@ -74,8 +76,12 @@ export default function Customers() {
     return new Date().toISOString().slice(0, 10);
   });
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, activeFilters?.pendingOnly, sortBy, sortOrder, dateFilter, customStartDate, customEndDate]);
+
   const [newCustomer, setNewCustomer] = useState({
-    name: '', mobile: '', whatsapp: '', address: '', gender: 'male', notes: '', photoUrl: ''
+    name: '', mobile: '', whatsapp: '', address: '', gender: 'male', notes: ''
   });
 
   // Calculate Date Filter Range Boundaries
@@ -290,11 +296,15 @@ export default function Customers() {
     });
   };
 
-  const handleAddCustomer = (e) => {
+  const handleAddCustomer = async (e) => {
     e.preventDefault();
-    addCustomer(newCustomer);
-    setNewCustomer({ name: '', mobile: '', whatsapp: '', address: '', gender: 'male', notes: '', photoUrl: '' });
-    setShowAddModal(false);
+    try {
+      await addCustomer(newCustomer);
+      setNewCustomer({ name: '', mobile: '', whatsapp: '', address: '', gender: 'male', notes: '' });
+      setShowAddModal(false);
+    } catch (err) {
+      alert(err?.message || 'Could not save customer. Please check the details and try again.');
+    }
   };
 
   return (
@@ -302,8 +312,8 @@ export default function Customers() {
       {/* Header */}
       <div className="customers__header">
         <div className="customers__header-left">
-          <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)' }}>
-            👥 Customers
+          <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            <Users size={20} style={{ color: 'var(--color-gold-500)' }} /> Customers
           </h2>
           <p className="customers__count" style={{ marginTop: '2px' }}>
             Showing <strong>{filteredCustomers.length}</strong> customers &bull; Period: <span style={{ color: 'var(--color-gold-500)', fontWeight: 700 }}>{filterPeriodLabel}</span>
@@ -531,7 +541,10 @@ export default function Customers() {
                   </td>
                 </tr>
               ) : (
-                filteredCustomers.map((cust, idx) => {
+                (() => {
+                  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(filteredCustomers.length / pageSize)));
+                  return filteredCustomers.slice((safePage - 1) * pageSize, safePage * pageSize).map((cust, idx) => {
+                  const rowNum = (safePage - 1) * pageSize + idx + 1;
                   const isExpanded = expandedCustomerId === cust._id;
                   const isSelected = selectedCustomerIds.includes(cust._id);
                   const custOrders = cust.orders || [];
@@ -551,17 +564,13 @@ export default function Customers() {
                               onChange={(e) => toggleSelectCustomer(cust._id, e)}
                               style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--color-gold-500)' }}
                             />
-                            <span style={{ color: 'var(--text-tertiary)', fontWeight: 600, fontSize: '12px' }}>{idx + 1}</span>
+                            <span style={{ color: 'var(--text-tertiary)', fontWeight: 600, fontSize: '12px' }}>{rowNum}</span>
                           </div>
                         </td>
                         <td>
                           <div className="customers__name-cell">
                             <div className="customers__avatar" data-gender={cust.gender}>
-                              {cust.photoUrl ? (
-                                <img src={cust.photoUrl} alt={cust.name} />
-                              ) : (
-                                cust.name ? cust.name.charAt(0).toUpperCase() : 'C'
-                              )}
+                              {cust.name ? cust.name.charAt(0).toUpperCase() : 'C'}
                             </div>
                             <div>
                               <p className="customers__name">{cust.name || 'Unnamed Customer'}</p>
@@ -748,11 +757,21 @@ export default function Customers() {
                       )}
                     </Fragment>
                   );
-                })
+                });
+                })()
               )}
             </tbody>
           </table>
         </div>
+        <Pagination
+          currentPage={Math.min(currentPage, Math.max(1, Math.ceil(filteredCustomers.length / pageSize)))}
+          pageSize={pageSize}
+          totalItems={filteredCustomers.length}
+          pageSizeOptions={[10, 20]}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(size) => { setPageSize(size); setCurrentPage(1); }}
+          itemLabel="customers"
+        />
       </div>
 
       {/* Add Customer Modal (Cleaned up, no unwanted tags) */}
@@ -792,6 +811,7 @@ export default function Customers() {
                     value={newCustomer.mobile}
                     onChange={(e) => setNewCustomer({ ...newCustomer, mobile: e.target.value })}
                     placeholder="+91 XXXXX XXXXX"
+                    minLength={7}
                     required
                   />
                 </div>
@@ -812,24 +832,6 @@ export default function Customers() {
                   value={newCustomer.address}
                   onChange={(e) => setNewCustomer({ ...newCustomer, address: e.target.value })}
                   placeholder="Full address"
-                />
-              </div>
-              <div className="modal__field">
-                <label>Customer Photo (Optional)</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={async (e) => {
-                    const file = e.target.files[0];
-                    if (file) {
-                      try {
-                        const compressed = await compressImage(file, 400, 400, 0.85);
-                        setNewCustomer(prev => ({ ...prev, photoUrl: compressed }));
-                      } catch (err) {
-                        console.error('Customer photo compression error:', err);
-                      }
-                    }
-                  }}
                 />
               </div>
               <div className="modal__field">

@@ -12,6 +12,17 @@ export class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error("Uncaught runtime error captured by ErrorBoundary:", error, errorInfo);
+    const msg = String(error?.message || '');
+    const isChunkError =
+      error?.name === 'ChunkLoadError' ||
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed');
+
+    // Auto-reload once on stale post-deploy lazy chunk errors without wiping localStorage
+    if (isChunkError && typeof window !== 'undefined' && !sessionStorage.getItem('darji_chunk_reload')) {
+      sessionStorage.setItem('darji_chunk_reload', '1');
+      window.location.reload();
+    }
   }
 
   render() {
@@ -40,7 +51,7 @@ export class ErrorBoundary extends React.Component {
             <div style={{ fontSize: '40px', marginBottom: '16px' }}>⚠️</div>
             <h2 style={{ fontSize: '20px', fontWeight: '700', marginBottom: '12px' }}>DARJI App Protection</h2>
             <p style={{ fontSize: '13px', color: '#94a3b8', marginBottom: '20px' }}>
-              A temporary runtime glitch occurred. Click below to clear cache and reload instantly.
+              A temporary runtime glitch occurred. Reload the page safely—your saved data and login stay intact.
             </p>
             <div style={{
               background: '#090d16',
@@ -54,24 +65,44 @@ export class ErrorBoundary extends React.Component {
             }}>
               {this.state.error?.toString()}
             </div>
-            <button
-              onClick={() => {
-                localStorage.clear();
-                window.location.href = '/login';
-              }}
-              style={{
-                background: '#c9a24b',
-                color: '#090d16',
-                fontWeight: '700',
-                padding: '12px 24px',
-                border: 'none',
-                borderRadius: '8px',
-                cursor: 'pointer',
-                fontSize: '14px'
-              }}
-            >
-              Reset Session & Reload App
-            </button>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                onClick={() => {
+                  sessionStorage.removeItem('darji_chunk_reload');
+                  window.location.reload();
+                }}
+                style={{
+                  background: '#c9a24b',
+                  color: '#090d16',
+                  fontWeight: '700',
+                  padding: '12px 24px',
+                  border: 'none',
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  fontSize: '14px'
+                }}
+              >
+                Reload Page
+              </button>
+              <button
+                onClick={() => {
+                  localStorage.clear();
+                  window.location.href = '/login';
+                }}
+                style={{
+                  background: 'transparent',
+                  color: '#cbd5e1',
+                  fontWeight: '600',
+                  padding: '12px 18px',
+                  border: '1px solid #475569',
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  fontSize: '13px'
+                }}
+              >
+                Reset Session & Login
+              </button>
+            </div>
           </div>
         </div>
       );

@@ -30,6 +30,7 @@ export default function Billing() {
   }, []);
 
   const [search, setSearch] = useState('');
+  const [paymentFilter, setPaymentFilter] = useState('unpaid'); // 'unpaid' | 'paid' | 'all'
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState(null);
   const [billItems, setBillItems] = useState([]);
   const [discountType, setDiscountType] = useState('amount'); // 'amount' (₹) | 'percent' (%)
@@ -160,14 +161,36 @@ export default function Billing() {
     setBillItems(updated);
   };
 
+  const paymentCounts = useMemo(() => {
+    let unpaid = 0;
+    let paid = 0;
+    orders.forEach(o => {
+      const total = Math.round(o.grandTotal || o.totalAmount || o.subtotal || 0);
+      const amtPaid = Math.round(o.paidAmount !== undefined ? o.paidAmount : (o.advancePaid || 0));
+      const pending = o.pendingAmount !== undefined ? Number(o.pendingAmount) : (o.balanceDue !== undefined ? Number(o.balanceDue) : Math.max(0, total - amtPaid));
+      const isPaid = (o.paymentStatus || '').toLowerCase() === 'paid' || pending <= 0;
+      if (isPaid) paid += 1;
+      else unpaid += 1;
+    });
+    return { unpaid, paid, all: orders.length };
+  }, [orders]);
+
   const filteredOrders = useMemo(() => {
     const q = String(search || '').toLowerCase();
-    return orders.filter(o =>
-      (o.orderNumber && typeof o.orderNumber === 'string' && o.orderNumber.toLowerCase().includes(q)) ||
-      (o.tokenNumber && typeof o.tokenNumber === 'string' && o.tokenNumber.toLowerCase().includes(q)) ||
-      (o.customerName && typeof o.customerName === 'string' && o.customerName.toLowerCase().includes(q))
-    );
-  }, [orders, search]);
+    return orders.filter(o => {
+      const matchesSearch =
+        (o.orderNumber && typeof o.orderNumber === 'string' && o.orderNumber.toLowerCase().includes(q)) ||
+        (o.tokenNumber && typeof o.tokenNumber === 'string' && o.tokenNumber.toLowerCase().includes(q)) ||
+        (o.customerName && typeof o.customerName === 'string' && o.customerName.toLowerCase().includes(q));
+      if (!matchesSearch) return false;
+      if (paymentFilter === 'all') return true;
+      const total = Math.round(o.grandTotal || o.totalAmount || o.subtotal || 0);
+      const amtPaid = Math.round(o.paidAmount !== undefined ? o.paidAmount : (o.advancePaid || 0));
+      const pending = o.pendingAmount !== undefined ? Number(o.pendingAmount) : (o.balanceDue !== undefined ? Number(o.balanceDue) : Math.max(0, total - amtPaid));
+      const isPaid = (o.paymentStatus || '').toLowerCase() === 'paid' || pending <= 0;
+      return paymentFilter === 'paid' ? isPaid : !isPaid;
+    });
+  }, [orders, search, paymentFilter]);
 
   const activeInvoice = useMemo(() => {
     if (!selectedInvoiceOrder) return null;
@@ -335,7 +358,7 @@ export default function Billing() {
           gender: 'male',
           tags: ['Direct-Billing'],
         };
-        addCustomer(newCustObj);
+        await addCustomer(newCustObj);
         custId = newCustObj._id;
       }
 
@@ -439,10 +462,7 @@ export default function Billing() {
           address: shopInfo.address || '80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001',
           phone: shopInfo.phone || '+919479487828, +917000621972',
           email: shopInfo.email || 'darjithetailoringshop@gmail.com',
-          logoUrl: shopInfo.logoUrl,
-          signatureUrl: shopInfo.signatureUrl,
           reviewLink: shopInfo.reviewLink || '',
-          reviewQrUrl: shopInfo.reviewQrUrl || null,
           termsAndConditions: shopInfo.termsAndConditions,
         };
 
@@ -497,6 +517,36 @@ export default function Billing() {
               onChange={(e) => setSearch(e.target.value)}
               className="billing__search-input"
             />
+          </div>
+
+          <div className="billing__filter-tabs" role="tablist" aria-label="Payment status filter">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={paymentFilter === 'unpaid'}
+              className={`billing__filter-tab billing__filter-tab--unpaid ${paymentFilter === 'unpaid' ? 'active' : ''}`}
+              onClick={() => setPaymentFilter('unpaid')}
+            >
+              <Clock size={12} /> Unpaid ({paymentCounts.unpaid})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={paymentFilter === 'paid'}
+              className={`billing__filter-tab billing__filter-tab--paid ${paymentFilter === 'paid' ? 'active' : ''}`}
+              onClick={() => setPaymentFilter('paid')}
+            >
+              <CheckCircle size={12} /> Paid ({paymentCounts.paid})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={paymentFilter === 'all'}
+              className={`billing__filter-tab ${paymentFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setPaymentFilter('all')}
+            >
+              All ({paymentCounts.all})
+            </button>
           </div>
 
           <div className="billing__order-list">
@@ -568,6 +618,9 @@ export default function Billing() {
                   <span
                     className={`billing__payment-badge billing__payment-badge--${activeInvoice.remaining <= 0 ? 'paid' : 'unpaid'}`}
                     style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
                       padding: '3px 8px',
                       borderRadius: '6px',
                       fontSize: '11px',
@@ -578,7 +631,11 @@ export default function Billing() {
                       border: `1px solid ${activeInvoice.remaining <= 0 ? '#86efac' : '#fdba74'}`
                     }}
                   >
-                    {activeInvoice.remaining <= 0 ? '✓ Paid' : `⏳ Unpaid (₹${activeInvoice.remaining.toLocaleString('en-IN')})`}
+                    {activeInvoice.remaining <= 0 ? (
+                      <><CheckCircle size={11} /> Paid</>
+                    ) : (
+                      <><Clock size={11} /> Unpaid (₹{activeInvoice.remaining.toLocaleString('en-IN')})</>
+                    )}
                   </span>
                 </div>
                 <div className="billing__actions-right">
@@ -641,9 +698,11 @@ export default function Billing() {
 
                         setPdfMsg({ success: true, text: `🚀 Sending PDF Invoice to ${targetMobile}...` });
 
+                        // Strip base64 shop branding images (server loads them from DB) while preserving live unsaved invoice edits
+                        const { logoUrl, signatureUrl, reviewQrUrl, ...slimInvoiceOrder } = payloadData || {};
                         const res = await apiClient.sendWhatsAppInvoicePDF({
-                          order: payloadData,
-                          mobile: targetMobile
+                          order: slimInvoiceOrder,
+                          mobile: targetMobile,
                         });
                         setPdfMsg({ success: true, text: res.message || `PDF Invoice sent to ${targetMobile}` });
                         setShowThankYouModal(true);

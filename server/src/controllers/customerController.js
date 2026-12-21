@@ -3,9 +3,19 @@ import Customer from '../models/Customer.js';
 import Order from '../models/Order.js';
 import Measurement from '../models/Measurement.js';
 
+// Explicit allow-list to block mass-assignment (shopId, isDeleted, _id, syncVersion, etc.)
+const CUSTOMER_ALLOWED_FIELDS = ['name', 'mobile', 'whatsapp', 'address', 'gender', 'photoUrl', 'dob', 'anniversary', 'notes', 'tags'];
+function pickCustomerFields(body = {}) {
+  const clean = {};
+  for (const field of CUSTOMER_ALLOWED_FIELDS) {
+    if (body[field] !== undefined) clean[field] = body[field];
+  }
+  return clean;
+}
+
 export const getCustomers = async (req, res) => {
   try {
-    const { search, tag, pendingOnly } = req.query;
+    const { search, tag, pendingOnly, fields, page, limit } = req.query;
     const query = { isDeleted: false };
     if (req.shopId) query.shopId = req.shopId;
 
@@ -19,27 +29,91 @@ export const getCustomers = async (req, res) => {
 
     if (tag) query.tags = tag;
 
-    let customers = await Customer.find(query).sort({ updatedAt: -1 }).lean();
+    const pageNum = parseInt(page, 10);
+    const limitNum = parseInt(limit, 10);
+    const isPaginated = Number.isFinite(pageNum) && pageNum > 0 && Number.isFinite(limitNum) && limitNum > 0;
+    const safeLimit = isPaginated ? Math.min(limitNum, 200) : 0;
 
-    // Dynamically compute real-time pendingAmount & totalSpending from all non-cancelled orders
+    let customerQuery = Customer.find(query).sort({ updatedAt: -1 });
+    if (fields === 'lite') {
+      customerQuery = customerQuery.select('-photoUrl');
+    }
+
+    // Apply skip/limit in DB only when pendingOnly isn't filtering dynamically computed balances
+    if (isPaginated && pendingOnly !== 'true') {
+      customerQuery = customerQuery.skip((pageNum - 1) * safeLimit).limit(safeLimit);
+    }
+
+    let customers = await customerQuery.lean();
+
+    // Compute live spending/pending via MongoDB aggregation pipeline (never loads full Order docs into RAM)
     const custIds = customers.map(c => c._id);
     const custNames = customers.map(c => c.name).filter(Boolean);
 
-    const orderQuery = {
+    const orderMatch = {
       isDeleted: false,
       status: { $ne: 'cancelled' },
       $or: [
         { customerId: { $in: custIds } },
-        { customerName: { $in: custNames } }
-      ]
+        { customerName: { $in: custNames } },
+      ],
     };
-    if (req.shopId) orderQuery.shopId = req.shopId;
+    if (req.shopId && mongoose.Types.ObjectId.isValid(req.shopId)) {
+      orderMatch.shopId = new mongoose.Types.ObjectId(req.shopId);
+    }
 
-    const orders = await Order.find(orderQuery)
-      .select('customerId customerName subtotal grandTotal totalAmount paidAmount advancePaid pendingAmount balanceDue createdAt orderDate')
-      .lean();
+    const effectiveGrandTotalExpr = {
+      $cond: [
+        { $gt: [{ $ifNull: ['$grandTotal', 0] }, 0] },
+        '$grandTotal',
+        {
+          $cond: [
+            { $gt: [{ $ifNull: ['$totalAmount', 0] }, 0] },
+            '$totalAmount',
+            { $ifNull: ['$subtotal', 0] },
+          ],
+        },
+      ],
+    };
 
-    // Fast O(1) lookup maps
+    const orderStats = customers.length > 0
+      ? await Order.aggregate([
+          { $match: orderMatch },
+          {
+            $project: {
+              customerId: 1,
+              customerNameLower: { $toLower: { $trim: { input: { $ifNull: ['$customerName', ''] } } } },
+              grandTotal: effectiveGrandTotalExpr,
+              pending: {
+                $ifNull: [
+                  '$pendingAmount',
+                  {
+                    $ifNull: [
+                      '$balanceDue',
+                      {
+                        $max: [
+                          0,
+                          { $subtract: [effectiveGrandTotalExpr, { $ifNull: ['$paidAmount', 0] }] },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+              lastDate: { $ifNull: ['$orderDate', '$createdAt'] },
+            },
+          },
+          {
+            $group: {
+              _id: { customerId: '$customerId', customerNameLower: '$customerNameLower' },
+              totalSpending: { $sum: '$grandTotal' },
+              pendingAmount: { $sum: '$pending' },
+              lastVisit: { $max: '$lastDate' },
+            },
+          },
+        ])
+      : [];
+
     const idToCust = new Map();
     const nameToCust = new Map();
     for (const c of customers) {
@@ -48,10 +122,9 @@ export const getCustomers = async (req, res) => {
     }
 
     const customerOrderMap = new Map();
-    for (const ord of orders) {
-      const cIdStr = ord.customerId ? ord.customerId.toString() : '';
-      const cName = ord.customerName ? ord.customerName.trim().toLowerCase() : '';
-
+    for (const row of orderStats) {
+      const cIdStr = row._id?.customerId ? row._id.customerId.toString() : '';
+      const cName = row._id?.customerNameLower || '';
       const matchedCust = (cIdStr ? idToCust.get(cIdStr) : null) || (cName ? nameToCust.get(cName) : null);
       if (!matchedCust) continue;
 
@@ -60,14 +133,10 @@ export const getCustomers = async (req, res) => {
         customerOrderMap.set(key, { totalSpending: 0, pendingAmount: 0, lastVisit: null });
       }
       const data = customerOrderMap.get(key);
-      const grandTotal = Number(ord.grandTotal || ord.totalAmount || ord.subtotal || 0);
-      const pending = Number(ord.pendingAmount !== undefined ? ord.pendingAmount : (ord.balanceDue !== undefined ? ord.balanceDue : Math.max(0, grandTotal - (ord.paidAmount || 0))));
-
-      data.totalSpending += grandTotal;
-      data.pendingAmount += pending;
-      const oDate = ord.orderDate || ord.createdAt;
-      if (oDate && (!data.lastVisit || new Date(oDate) > new Date(data.lastVisit))) {
-        data.lastVisit = oDate;
+      data.totalSpending += Number(row.totalSpending) || 0;
+      data.pendingAmount += Number(row.pendingAmount) || 0;
+      if (row.lastVisit && (!data.lastVisit || new Date(row.lastVisit) > new Date(data.lastVisit))) {
+        data.lastVisit = row.lastVisit;
       }
     }
 
@@ -83,9 +152,18 @@ export const getCustomers = async (req, res) => {
 
     if (pendingOnly === 'true') {
       customers = customers.filter(c => (c.pendingAmount || 0) > 0);
+      if (isPaginated) {
+        const start = (pageNum - 1) * safeLimit;
+        customers = customers.slice(start, start + safeLimit);
+      }
     }
 
-    res.json({ success: true, count: customers.length, data: customers });
+    res.json({
+      success: true,
+      count: customers.length,
+      ...(isPaginated ? { page: pageNum, limit: safeLimit } : {}),
+      data: customers,
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -139,8 +217,9 @@ export const getCustomerById = async (req, res) => {
 
 export const createCustomer = async (req, res) => {
   try {
+    const safeData = pickCustomerFields(req.body);
     const customer = await Customer.create({
-      ...req.body,
+      ...safeData,
       shopId: req.shopId,
     });
     res.status(201).json({ success: true, data: customer });
@@ -151,9 +230,10 @@ export const createCustomer = async (req, res) => {
 
 export const updateCustomer = async (req, res) => {
   try {
+    const safeData = pickCustomerFields(req.body);
     const customer = await Customer.findOneAndUpdate(
       { _id: req.params.id, shopId: req.shopId, isDeleted: false },
-      { ...req.body, $inc: { syncVersion: 1 } },
+      { ...safeData, $inc: { syncVersion: 1 } },
       { new: true }
     );
     if (!customer) return res.status(404).json({ success: false, message: 'Customer not found' });

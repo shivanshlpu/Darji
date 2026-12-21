@@ -1,9 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
-import { X, User, Phone, MapPin, Camera, Save, CheckCircle, Ruler, Plus, ClipboardList } from 'lucide-react';
+import { X, User, Phone, MapPin, Save, CheckCircle, Ruler, Plus, ClipboardList } from 'lucide-react';
 import useCustomerStore from '../store/customerStore';
 import useMeasurementStore from '../store/measurementStore';
 import useAppStore from '../store/appStore';
-import { compressImage } from '../utils/imageCompressor';
 import { MEASUREMENT_CATEGORIES, getCategoryConfig } from '../constants';
 import './CustomerEditModal.css';
 
@@ -36,7 +35,6 @@ export default function CustomerEditModal({ customerData, customerId, isOpen, on
         whatsapp: (customerData && (customerData.whatsapp || customerData.customerMobile || customerData.mobile || customerData.customerPhone)) || '',
         address: (customerData && (customerData.customerAddress || customerData.address)) || '',
         gender: 'male',
-        photoUrl: '',
       };
     }
     return found;
@@ -48,7 +46,6 @@ export default function CustomerEditModal({ customerData, customerId, isOpen, on
     whatsapp: '',
     address: '',
     gender: 'male',
-    photoUrl: '',
   });
 
   useEffect(() => {
@@ -59,7 +56,6 @@ export default function CustomerEditModal({ customerData, customerId, isOpen, on
         whatsapp: customer.whatsapp || customer.mobile || '',
         address: customer.address || '',
         gender: customer.gender || 'male',
-        photoUrl: customer.photoUrl || '',
       });
     }
   }, [customer]);
@@ -80,18 +76,6 @@ export default function CustomerEditModal({ customerData, customerId, isOpen, on
   }, [customer, orders]);
 
   if (!isOpen || !customer) return null;
-
-  const handlePhotoUpload = async (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      try {
-        const compressed = await compressImage(file, 400, 400, 0.85);
-        setFormData(prev => ({ ...prev, photoUrl: compressed }));
-      } catch (err) {
-        console.error('Photo compression error:', err);
-      }
-    }
-  };
 
   const handleSave = async (e) => {
     if (e) e.preventDefault();
@@ -133,15 +117,7 @@ export default function CustomerEditModal({ customerData, customerId, isOpen, on
         <div className="customer-edit-modal__header">
           <div className="customer-edit-modal__title-group">
             <div className="customer-edit-modal__avatar" data-gender={formData.gender}>
-              {formData.photoUrl ? (
-                <img src={formData.photoUrl} alt={formData.name} />
-              ) : (
-                formData.name.charAt(0) || 'C'
-              )}
-              <label className="customer-edit-modal__photo-label" title="Change photo">
-                <Camera size={13} />
-                <input type="file" accept="image/*" onChange={handlePhotoUpload} hidden />
-              </label>
+              {formData.name ? formData.name.charAt(0).toUpperCase() : 'C'}
             </div>
             <div>
               <h2>{formData.name}</h2>

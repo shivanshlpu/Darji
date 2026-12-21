@@ -3,6 +3,8 @@ import { generateCustomers } from '../data/mockData';
 import { api } from '../services/apiClient';
 
 const CACHE_KEY_CUSTOMERS = 'darji_cache_customers';
+const CUSTOMERS_FETCH_COOLDOWN_MS = 3 * 60 * 1000; // 3 minutes
+let inFlightCustomersFetch = null;
 
 const loadCachedCustomers = () => {
   try {
@@ -34,18 +36,33 @@ const useCustomerStore = create((set, get) => ({
   activeFilters: { pendingOnly: false },
   sortBy: 'name',
   sortOrder: 'asc',
+  lastCustomersFetch: 0,
 
-  // Fetch live from MongoDB Atlas backend
-  fetchCustomersFromDB: async () => {
-    try {
-      const res = await api.getCustomers();
-      if (res && res.success && Array.isArray(res.data)) {
-        saveCachedCustomers(res.data);
-        set({ customers: res.data });
+  // Fetch live from MongoDB Atlas backend (with cooldown + in-flight deduplication)
+  fetchCustomersFromDB: async (options = {}) => {
+    const force = options === true || Boolean(options?.force);
+    const { lastCustomersFetch, customers } = get();
+    const isFresh = lastCustomersFetch > 0 && Date.now() - lastCustomersFetch < CUSTOMERS_FETCH_COOLDOWN_MS;
+    if (!force && isFresh && customers.length > 0) return;
+
+    if (inFlightCustomersFetch) return inFlightCustomersFetch;
+
+    inFlightCustomersFetch = (async () => {
+      try {
+        // Request lite projection (omits unused base64 photoUrl to save Render bandwidth)
+        const res = await api.getCustomers({ fields: 'lite' });
+        if (res && res.success && Array.isArray(res.data)) {
+          saveCachedCustomers(res.data);
+          set({ customers: res.data, lastCustomersFetch: Date.now() });
+        }
+      } catch (err) {
+        console.warn('Customer store fetch warning:', err.message);
+      } finally {
+        inFlightCustomersFetch = null;
       }
-    } catch (err) {
-      console.warn('Customer store fetch warning:', err.message);
-    }
+    })();
+
+    return inFlightCustomersFetch;
   },
 
   // Search & Filter
@@ -111,6 +128,10 @@ const useCustomerStore = create((set, get) => ({
         return res.data;
       }
     } catch (err) {
+      // Do not silently fake a local save on explicit 4xx validation/client errors
+      if (err?.status >= 400 && err?.status < 500) {
+        throw err;
+      }
       console.warn('API addCustomer fallback:', err.message);
     }
 
@@ -157,7 +178,7 @@ const useCustomerStore = create((set, get) => ({
     } catch (err) {
       console.warn('API deleteCustomer fallback:', err.message);
     }
-    await get().fetchCustomersFromDB();
+    await get().fetchCustomersFromDB({ force: true });
   },
 
   deleteCustomers: async (ids) => {
@@ -174,7 +195,18 @@ const useCustomerStore = create((set, get) => ({
       console.warn('API bulkDeleteCustomers fallback:', err.message);
       await Promise.all(ids.map(id => api.deleteCustomer(id).catch(() => {})));
     }
-    await get().fetchCustomersFromDB();
+    await get().fetchCustomersFromDB({ force: true });
+  },
+
+  resetStore: () => {
+    inFlightCustomersFetch = null;
+    set({
+      customers: [],
+      selectedCustomer: null,
+      searchQuery: '',
+      activeFilters: { pendingOnly: false },
+      lastCustomersFetch: 0,
+    });
   },
 }));
 

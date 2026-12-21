@@ -3,7 +3,8 @@ import { useNavigate, Navigate } from 'react-router-dom';
 import {
   BarChart3, TrendingUp, TrendingDown, Download, Calendar,
   PieChart as PieIcon, DollarSign, Users, FileSpreadsheet, FileText, Filter,
-  Tag, Percent, Eye, X, CreditCard, CheckCircle, IndianRupee, ArrowUpRight
+  Tag, Percent, Eye, X, CreditCard, CheckCircle, IndianRupee, ArrowUpRight,
+  Banknote, Smartphone, Building2
 } from 'lucide-react';
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -18,6 +19,7 @@ import { printReportPDF } from '../utils/generateReportPDF';
 import { exportReportExcel } from '../utils/generateReportExcel';
 import { EXPENSE_CATEGORIES } from '../constants';
 import PaymentHistoryModal from '../components/PaymentHistoryModal';
+import Pagination from '../components/Pagination';
 import './Reports.css';
 
 const COLORS = ['#C9A24B', '#1565C0', '#2E7D32', '#C62828', '#8E24AA'];
@@ -64,6 +66,10 @@ export default function Reports() {
   const navigate = useNavigate();
   const { orders, expenses } = useAppStore();
   const { customers } = useCustomerStore();
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [discountPage, setDiscountPage] = useState(1);
+  const LEDGER_PAGE_SIZE = 15;
+  const DISCOUNT_PAGE_SIZE = 15;
   const { shopInfo } = useSettingsStore();
   const { isAmountHidden, formatAmount } = usePrivacyStore();
   const { t, language } = useLanguageStore();
@@ -73,6 +79,11 @@ export default function Reports() {
   const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
   const [selectedDiscountModalOrder, setSelectedDiscountModalOrder] = useState(null);
   const [selectedPaymentHistoryOrder, setSelectedPaymentHistoryOrder] = useState(null);
+
+  useEffect(() => {
+    setLedgerPage(1);
+    setDiscountPage(1);
+  }, [period, startDate, endDate]);
 
   useEffect(() => {
     if (isAmountHidden) {
@@ -637,7 +648,7 @@ export default function Reports() {
               </div>
               <div>
                 <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
-                  {language === 'hi' ? '💰 ग्राहक भुगतान व संग्रह विवरण (Payment Collections Ledger)' : '💰 Customer Payment Collections Ledger'}
+                  {language === 'hi' ? 'ग्राहक भुगतान व संग्रह विवरण (Payment Collections Ledger)' : 'Customer Payment Collections Ledger'}
                 </h3>
                 <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)' }}>
                   {language === 'hi' ? 'किस ग्राहक ने कब, कितना और किस माध्यम (Cash/UPI/Card) से भुगतान किया' : 'Real-time record of who paid, exact date & time, amount received, and payment mode'}
@@ -674,14 +685,15 @@ export default function Reports() {
                   </tr>
                 </thead>
                 <tbody>
-                  {periodPayments.map((p) => {
+                  {periodPayments.slice((Math.min(ledgerPage, Math.max(1, Math.ceil(periodPayments.length / LEDGER_PAGE_SIZE))) - 1) * LEDGER_PAGE_SIZE, Math.min(ledgerPage, Math.max(1, Math.ceil(periodPayments.length / LEDGER_PAGE_SIZE))) * LEDGER_PAGE_SIZE).map((p) => {
                     const modeBadges = {
-                      cash: { label: 'Cash 💵', bg: '#dcfce7', color: '#15803d', border: '#86efac' },
-                      upi: { label: 'UPI 📱', bg: '#dbeafe', color: '#1d4ed8', border: '#93c5fd' },
-                      card: { label: 'Card 💳', bg: '#f3e8ff', color: '#7e22ce', border: '#d8b4fe' },
-                      bankTransfer: { label: 'Bank 🏦', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
+                      cash: { label: 'Cash', Icon: Banknote, bg: '#dcfce7', color: '#15803d', border: '#86efac' },
+                      upi: { label: 'UPI', Icon: Smartphone, bg: '#dbeafe', color: '#1d4ed8', border: '#93c5fd' },
+                      card: { label: 'Card', Icon: CreditCard, bg: '#f3e8ff', color: '#7e22ce', border: '#d8b4fe' },
+                      bankTransfer: { label: 'Bank', Icon: Building2, bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
                     };
                     const badge = modeBadges[p.mode] || modeBadges.cash;
+                    const ModeIcon = badge.Icon;
 
                     return (
                       <tr
@@ -704,8 +716,8 @@ export default function Reports() {
                           + {formatAmount(p.amount)}
                         </td>
                         <td style={{ padding: '12px 14px', textAlign: 'center' }}>
-                          <span style={{ fontSize: '11px', fontWeight: 700, background: badge.bg, color: badge.color, border: `1px solid ${badge.border}`, padding: '3px 9px', borderRadius: '12px', textTransform: 'capitalize' }}>
-                            {badge.label}
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, background: badge.bg, color: badge.color, border: `1px solid ${badge.border}`, padding: '3px 9px', borderRadius: '12px', textTransform: 'capitalize' }}>
+                            <ModeIcon size={12} /> {badge.label}
                           </span>
                         </td>
                         <td style={{ padding: '12px 14px', textAlign: 'center' }}>
@@ -747,6 +759,13 @@ export default function Reports() {
               </table>
             )}
           </div>
+          <Pagination
+            currentPage={Math.min(ledgerPage, Math.max(1, Math.ceil(periodPayments.length / LEDGER_PAGE_SIZE)))}
+            pageSize={LEDGER_PAGE_SIZE}
+            totalItems={periodPayments.length}
+            onPageChange={setLedgerPage}
+            itemLabel="payments"
+          />
         </div>
       </div>
 
@@ -760,7 +779,7 @@ export default function Reports() {
               </div>
               <div>
                 <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
-                  {language === 'hi' ? '🏷️ ग्राहक डिस्काउंट ट्रैकिंग' : '🏷️ Customer Discount Tracker'}
+                  {language === 'hi' ? 'ग्राहक डिस्काउंट ट्रैकिंग' : 'Customer Discount Tracker'}
                 </h3>
                 <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)' }}>
                   {language === 'hi' ? 'किस ग्राहक को कितना डिस्काउंट मिला उसका विवरण' : 'Track who received discounts and view detailed item breakdown'}
@@ -794,7 +813,12 @@ export default function Reports() {
                   </tr>
                 </thead>
                 <tbody>
-                  {discountOrders.map((o) => {
+                  {discountOrders
+                    .slice(
+                      (Math.min(discountPage, Math.max(1, Math.ceil(discountOrders.length / DISCOUNT_PAGE_SIZE))) - 1) * DISCOUNT_PAGE_SIZE,
+                      Math.min(discountPage, Math.max(1, Math.ceil(discountOrders.length / DISCOUNT_PAGE_SIZE))) * DISCOUNT_PAGE_SIZE
+                    )
+                    .map((o) => {
                     const sub = o.subtotal || 0;
                     const disc = o.discount || 0;
                     const discTypeStr = o.discountType === 'percent' ? `(${o.discountValue}%)` : '';
@@ -857,6 +881,13 @@ export default function Reports() {
               </table>
             )}
           </div>
+          <Pagination
+            currentPage={Math.min(discountPage, Math.max(1, Math.ceil(discountOrders.length / DISCOUNT_PAGE_SIZE)))}
+            pageSize={DISCOUNT_PAGE_SIZE}
+            totalItems={discountOrders.length}
+            onPageChange={setDiscountPage}
+            itemLabel="discounted orders"
+          />
         </div>
       </div>
 
@@ -865,7 +896,9 @@ export default function Reports() {
         <div className="modal-overlay" onClick={() => setSelectedDiscountModalOrder(null)}>
           <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '560px' }}>
             <div className="modal__header">
-              <h2>🏷️ Discount Breakdown - {selectedDiscountModalOrder.customerName}</h2>
+              <h2 style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <Tag size={18} style={{ color: '#d97706' }} /> Discount Breakdown - {selectedDiscountModalOrder.customerName}
+              </h2>
               <button className="modal__close" onClick={() => setSelectedDiscountModalOrder(null)}><X size={20} /></button>
             </div>
             <div className="modal__body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>

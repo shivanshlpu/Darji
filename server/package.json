@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
+    "start:whatsapp": "node src/worker/whatsappWorker.js",
     "dev": "node --watch src/index.js",
     "clear-data": "node src/scripts/clearEntryData.js",
     "seed": "node src/scripts/seedDatabase.js"
@@ -13,6 +14,7 @@
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "bcryptjs": "^2.4.3",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
@@ -24,7 +26,6 @@
     "mongoose": "^8.9.5",
     "pdfkit": "^0.19.1",
     "pino": "^10.3.1",
-    "puppeteer": "^25.5.0",
     "qrcode": "^1.5.4",
     "zod": "^3.24.1"
   }

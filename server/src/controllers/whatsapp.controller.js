@@ -1,7 +1,7 @@
 import {
   getWhatsappStatus,
   disconnectWhatsapp,
-  initWhatsapp,
+  reconnectWhatsapp,
   sendWhatsappMessage,
 } from '../services/whatsapp.service.js';
 import WhatsappTemplate from '../models/WhatsappTemplate.js';
@@ -9,7 +9,8 @@ import WhatsappLog from '../models/WhatsappLog.js';
 
 export const getStatus = async (req, res) => {
   try {
-    const result = await getWhatsappStatus();
+    const knownQrHash = req.query?.qrHash || null;
+    const result = await getWhatsappStatus(knownQrHash);
     res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -27,9 +28,8 @@ export const disconnect = async (req, res) => {
 
 export const reconnect = async (req, res) => {
   try {
-    process.env.ENABLE_WHATSAPP = 'true';
-    initWhatsapp();
-    res.json({ success: true, message: 'Reinitialization triggered.' });
+    const result = await reconnectWhatsapp();
+    res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

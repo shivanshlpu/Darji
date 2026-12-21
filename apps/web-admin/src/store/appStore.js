@@ -8,6 +8,11 @@ const CACHE_KEYS = {
   EXPENSES: 'darji_cache_expenses',
 };
 
+// Cooldown to avoid re-downloading the entire collection on every tab switch
+const FETCH_COOLDOWN_MS = 3 * 60 * 1000; // 3 minutes
+let inFlightOrdersFetch = null;
+let inFlightExpensesFetch = null;
+
 const loadCachedData = (key, fallback = []) => {
   try {
     const raw = localStorage.getItem(key);
@@ -38,36 +43,66 @@ const useAppStore = create((set, get) => ({
   dashboardData: generateDashboardData(initialOrders, initialExpenses),
   notifications: [],
   sidebarCollapsed: false,
+  lastOrdersFetch: 0,
+  lastExpensesFetch: 0,
 
-  // Live MongoDB Atlas Persistence
-  fetchOrdersFromDB: async () => {
-    try {
-      const res = await api.getOrders();
-      if (res && res.success && Array.isArray(res.data)) {
-        saveCachedData(CACHE_KEYS.ORDERS, res.data);
-        set((state) => ({
-          orders: res.data,
-          dashboardData: generateDashboardData(res.data, state.expenses),
-        }));
+  // Live MongoDB Atlas Persistence (with cooldown + in-flight deduplication)
+  fetchOrdersFromDB: async (options = {}) => {
+    const force = options === true || Boolean(options?.force);
+    const { lastOrdersFetch, orders } = get();
+    const isFresh = lastOrdersFetch > 0 && Date.now() - lastOrdersFetch < FETCH_COOLDOWN_MS;
+    if (!force && isFresh && orders.length > 0) return;
+
+    if (inFlightOrdersFetch) return inFlightOrdersFetch;
+
+    inFlightOrdersFetch = (async () => {
+      try {
+        const res = await api.getOrders();
+        if (res && res.success && Array.isArray(res.data)) {
+          saveCachedData(CACHE_KEYS.ORDERS, res.data);
+          set((state) => ({
+            orders: res.data,
+            lastOrdersFetch: Date.now(),
+            dashboardData: generateDashboardData(res.data, state.expenses),
+          }));
+        }
+      } catch (err) {
+        console.warn('[Orders DB Fetch Warning]:', err.message);
+      } finally {
+        inFlightOrdersFetch = null;
       }
-    } catch (err) {
-      console.warn('[Orders DB Fetch Warning]:', err.message);
-    }
+    })();
+
+    return inFlightOrdersFetch;
   },
 
-  fetchExpensesFromDB: async () => {
-    try {
-      const res = await api.getExpenses();
-      if (res && res.success && Array.isArray(res.data)) {
-        saveCachedData(CACHE_KEYS.EXPENSES, res.data);
-        set((state) => ({
-          expenses: res.data,
-          dashboardData: generateDashboardData(state.orders, res.data),
-        }));
+  fetchExpensesFromDB: async (options = {}) => {
+    const force = options === true || Boolean(options?.force);
+    const { lastExpensesFetch, expenses } = get();
+    const isFresh = lastExpensesFetch > 0 && Date.now() - lastExpensesFetch < FETCH_COOLDOWN_MS;
+    if (!force && isFresh && expenses.length > 0) return;
+
+    if (inFlightExpensesFetch) return inFlightExpensesFetch;
+
+    inFlightExpensesFetch = (async () => {
+      try {
+        const res = await api.getExpenses();
+        if (res && res.success && Array.isArray(res.data)) {
+          saveCachedData(CACHE_KEYS.EXPENSES, res.data);
+          set((state) => ({
+            expenses: res.data,
+            lastExpensesFetch: Date.now(),
+            dashboardData: generateDashboardData(state.orders, res.data),
+          }));
+        }
+      } catch (err) {
+        console.warn('[Expenses DB Fetch Warning]:', err.message);
+      } finally {
+        inFlightExpensesFetch = null;
       }
-    } catch (err) {
-      console.warn('[Expenses DB Fetch Warning]:', err.message);
-    }
+    })();
+
+    return inFlightExpensesFetch;
   },
 
   // Sidebar
@@ -427,7 +462,7 @@ const useAppStore = create((set, get) => ({
           };
         });
       }
-      useCustomerStore.getState().fetchCustomersFromDB();
+      useCustomerStore.getState().fetchCustomersFromDB({ force: true });
     } catch (err) {
       console.warn('[markOrderUnpaid DB Sync Warning]:', err.message);
       // Fallback via updateOrder
@@ -448,7 +483,7 @@ const useAppStore = create((set, get) => ({
             };
           });
         }
-        useCustomerStore.getState().fetchCustomersFromDB();
+        useCustomerStore.getState().fetchCustomersFromDB({ force: true });
       } catch (fErr) {
         console.error('[markOrderUnpaid Fallback Error]:', fErr.message);
       }
@@ -532,10 +567,10 @@ const useAppStore = create((set, get) => ({
 
     try {
       await api.deleteOrder(targetId);
-      useCustomerStore.getState().fetchCustomersFromDB();
+      useCustomerStore.getState().fetchCustomersFromDB({ force: true });
     } catch (err) {
       console.error('[deleteOrder DB Error]:', err.message);
-      get().fetchOrdersFromDB();
+      get().fetchOrdersFromDB({ force: true });
       throw err;
     }
   },
@@ -597,6 +632,19 @@ const useAppStore = create((set, get) => ({
   refreshDashboard: () => {
     const { orders, expenses } = get();
     set({ dashboardData: generateDashboardData(orders, expenses) });
+  },
+
+  resetStore: () => {
+    inFlightOrdersFetch = null;
+    inFlightExpensesFetch = null;
+    set({
+      orders: [],
+      expenses: [],
+      notifications: [],
+      lastOrdersFetch: 0,
+      lastExpensesFetch: 0,
+      dashboardData: generateDashboardData([], []),
+    });
   },
 }));
 

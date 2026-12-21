@@ -16,4 +16,8 @@ const auditLogSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Query index + 90-day TTL so audit logs don't bloat MongoDB storage forever
+auditLogSchema.index({ shopId: 1, createdAt: -1 });
+auditLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
+
 export default mongoose.model('AuditLog', auditLogSchema);

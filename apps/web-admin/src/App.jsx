@@ -1,19 +1,40 @@
-import { useEffect } from 'react';
+import { useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import useAuthStore from './store/authStore';
 import useThemeStore from './store/themeStore';
 import useSettingsStore from './store/settingsStore';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import AppLayout from './components/layout/AppLayout';
 import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import Customers from './pages/Customers';
-import CustomerProfile from './pages/CustomerProfile';
-import Orders from './pages/Orders';
-import Billing from './pages/Billing';
-import Expenses from './pages/Expenses';
-import Reports from './pages/Reports';
-import QueryAI from './pages/QueryAI';
-import SettingsPage from './pages/Settings';
+
+// Route-level code splitting: heavy pages & PDF/chart libs load only when opened
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Customers = lazy(() => import('./pages/Customers'));
+const CustomerProfile = lazy(() => import('./pages/CustomerProfile'));
+const Orders = lazy(() => import('./pages/Orders'));
+const Billing = lazy(() => import('./pages/Billing'));
+const Expenses = lazy(() => import('./pages/Expenses'));
+const Reports = lazy(() => import('./pages/Reports'));
+const QueryAI = lazy(() => import('./pages/QueryAI'));
+const SettingsPage = lazy(() => import('./pages/Settings'));
+
+function RouteLoader() {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        minHeight: '45vh',
+        color: 'var(--text-tertiary)',
+        fontSize: '14px',
+        fontWeight: 500,
+      }}
+    >
+      Loading...
+    </div>
+  );
+}
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated } = useAuthStore();
@@ -41,31 +62,35 @@ export default function App() {
   }, []);
 
   return (
-    <BrowserRouter>
-      <Routes>
-        {/* Public */}
-        <Route path="/login" element={
-          <PublicRoute><Login /></PublicRoute>
-        } />
+    <ErrorBoundary>
+      <BrowserRouter>
+        <Suspense fallback={<RouteLoader />}>
+          <Routes>
+            {/* Public */}
+            <Route path="/login" element={
+              <PublicRoute><Login /></PublicRoute>
+            } />
 
-        {/* Unified Protected App Layout */}
-        <Route element={
-          <ProtectedRoute><AppLayout /></ProtectedRoute>
-        }>
-          <Route index element={<Dashboard />} />
-          <Route path="customers" element={<Customers />} />
-          <Route path="customers/:id" element={<CustomerProfile />} />
-          <Route path="orders" element={<Orders />} />
-          <Route path="billing" element={<Billing />} />
-          <Route path="expenses" element={<Expenses />} />
-          <Route path="reports" element={<Reports />} />
-          <Route path="query-ai" element={<QueryAI />} />
-          <Route path="settings" element={<SettingsPage />} />
-        </Route>
+            {/* Unified Protected App Layout */}
+            <Route element={
+              <ProtectedRoute><AppLayout /></ProtectedRoute>
+            }>
+              <Route index element={<Dashboard />} />
+              <Route path="customers" element={<Customers />} />
+              <Route path="customers/:id" element={<CustomerProfile />} />
+              <Route path="orders" element={<Orders />} />
+              <Route path="billing" element={<Billing />} />
+              <Route path="expenses" element={<Expenses />} />
+              <Route path="reports" element={<Reports />} />
+              <Route path="query-ai" element={<QueryAI />} />
+              <Route path="settings" element={<SettingsPage />} />
+            </Route>
 
-        {/* Catch-all */}
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
+            {/* Catch-all */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

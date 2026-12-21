@@ -144,16 +144,17 @@ export default function SettingsPage() {
     fetchWhatsAppStatus();
   }, []);
 
-  // Poll WhatsApp status when on WhatsApp tab
+  // Poll WhatsApp status gently while on WhatsApp tab (8s while pairing, 45s when connected to catch disconnects)
   useEffect(() => {
-    if (activeTab === 'whatsapp') {
-      fetchWhatsAppStatus();
-      const interval = setInterval(() => {
+    if (activeTab !== 'whatsapp') return;
+    const intervalMs = waStatus === 'connected' ? 45000 : 8000;
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
         fetchWhatsAppStatus();
-      }, 2500);
-      return () => clearInterval(interval);
-    }
-  }, [activeTab]);
+      }
+    }, intervalMs);
+    return () => clearInterval(interval);
+  }, [activeTab, waStatus]);
 
   const [showQRModal, setShowQRModal] = useState(false);
 

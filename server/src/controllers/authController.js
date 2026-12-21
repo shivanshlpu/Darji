@@ -6,9 +6,10 @@ import Customer from '../models/Customer.js';
 import Order from '../models/Order.js';
 import Expense from '../models/Expense.js';
 import Measurement from '../models/Measurement.js';
+import { invalidateUserCache, getJwtSecret } from '../middleware/auth.js';
 
 const generateToken = (id) => {
-  return jwt.sign({ id }, process.env.JWT_SECRET || 'darji_erp_secret_key_2026_secure_jwt', {
+  return jwt.sign({ id }, getJwtSecret(), {
     expiresIn: process.env.JWT_EXPIRES_IN || '3650d',
   });
 };
@@ -56,6 +57,7 @@ export const ensureSingleActiveAdmin = async () => {
         { _id: { $ne: owner._id } },
         { $set: { isActive: false } }
       );
+      invalidateUserCache();
     }
   } catch (err) {
     console.error('⚠️ [Security] Failed to ensure single active admin:', err.message);
@@ -141,6 +143,7 @@ export const updatePassword = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     user.passwordHash = await bcrypt.hash(newPassword, salt);
     await user.save();
+    invalidateUserCache(user._id);
 
     res.json({ success: true, message: 'Password updated successfully!' });
   } catch (err) {
