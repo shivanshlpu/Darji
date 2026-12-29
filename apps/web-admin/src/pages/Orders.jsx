@@ -273,19 +273,25 @@ export default function Orders() {
     setEditingOrder(null);
   };
 
-  const handleMarkOrderPaid = (order, e) => {
+  const handleMarkOrderPaid = async (order, e) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
     const tokenOrNum = order.tokenNumber ? `Token #${order.tokenNumber}` : order.orderNumber;
     const pendingAmt = order.balanceDue !== undefined ? order.balanceDue : order.pendingAmount;
-    markOrderPaid(order._id, {
+    const res = await markOrderPaid(order._id, {
       paymentDate: new Date().toISOString(),
       mode: 'cash',
       notes: 'Marked paid from orders card',
     });
-    showToast(language === 'hi' ? `✅ ${tokenOrNum} (₹${pendingAmt}) आज की तारीख में Paid दर्ज हो गया!` : `✅ ${tokenOrNum} (₹${pendingAmt}) marked as PAID with today's date!`);
+    if (res?.whatsapp?.sent) {
+      showToast(language === 'hi' ? `✅ ${tokenOrNum} (₹${pendingAmt}) Paid दर्ज हुआ और WhatsApp मैसेज चला गया!` : `✅ ${tokenOrNum} (₹${pendingAmt}) marked PAID & WhatsApp sent!`);
+    } else if (res?.whatsapp?.reason) {
+      showToast(`⚠️ ${tokenOrNum} marked PAID, but WhatsApp failed: ${res.whatsapp.reason}`);
+    } else {
+      showToast(language === 'hi' ? `✅ ${tokenOrNum} (₹${pendingAmt}) आज की तारीख में Paid दर्ज हो गया!` : `✅ ${tokenOrNum} (₹${pendingAmt}) marked as PAID with today's date!`);
+    }
   };
 
   // Quick Reschedule Expected Delivery Date directly from Order Card Front
@@ -844,7 +850,7 @@ export default function Orders() {
         })
         .catch((err) => {
           console.warn('[WhatsApp Booking Notification Warning]:', err.message);
-          showToast(`✅ Order ${createdTokenNumber} saved to DB!`);
+          showToast(`⚠️ Order ${createdTokenNumber} saved, but WhatsApp failed: ${err.message}`);
         });
     } else {
       showToast(`✅ Order ${createdTokenNumber} saved to DB!`);

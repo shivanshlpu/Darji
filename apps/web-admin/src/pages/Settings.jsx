@@ -657,7 +657,7 @@ export default function SettingsPage() {
                     <div className="settings__wa-status-info">
                       <div className="settings__status-dot offline" />
                       <div>
-                        <h4>{language === 'hi' ? `स्थिति: ${waStatus === 'authenticating' ? 'क्यूआर कोड तैयार है (स्कैन की प्रतीक्षा)' : 'डिस्कनेक्टेड'}` : `Status: ${waStatus === 'authenticating' ? 'QR Code Ready (Waiting for Scan...)' : 'Disconnected'}`}</h4>
+                        <h4>{language === 'hi' ? `स्थिति: ${waStatus === 'authenticating' ? 'क्यूआर कोड तैयार है (स्कैन की प्रतीक्षा)' : waStatus === 'connecting' ? 'कनेक्ट हो रहा है...' : 'डिस्कनेक्टेड'}` : `Status: ${waStatus === 'authenticating' ? 'QR Code Ready (Waiting for Scan...)' : waStatus === 'connecting' ? 'Connecting...' : 'Disconnected'}`}</h4>
                         <p>{language === 'hi' ? 'अपने फोन से नीचे दिए गए व्हाट्सएप क्यूआर कोड को स्कैन करें' : 'Open WhatsApp on your phone > Linked Devices > Point camera at screen to pair'}</p>
                       </div>
                     </div>

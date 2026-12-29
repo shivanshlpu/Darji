@@ -89,6 +89,11 @@ export default function PendingPaymentsModal({ isOpen, onClose }) {
       e.stopPropagation();
     }
     const phone = cust.whatsapp || cust.mobile;
+    if (!phone) {
+      setToastMsg(`❌ Customer ${cust.name} does not have a mobile number saved!`);
+      setTimeout(() => setToastMsg(null), 3500);
+      return;
+    }
     const sName = shopInfo?.name || 'Darji';
     const sAddr = shopInfo?.address || '80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001';
     const sPhone = shopInfo?.phone || '+919479487828, +917000621972';
@@ -208,14 +213,20 @@ export default function PendingPaymentsModal({ isOpen, onClose }) {
                             <button
                               type="button"
                               style={{ background: '#16a34a', color: '#fff', padding: '2px 8px', fontSize: '11px', borderRadius: '4px', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '6px' }}
-                              onClick={() => {
-                                markOrderPaid(ord._id, {
+                              onClick={async () => {
+                                const res = await markOrderPaid(ord._id, {
                                   paymentDate: new Date().toISOString(),
                                   mode: 'cash',
                                   notes: 'Paid from Pending Payments modal',
                                 });
-                                setToastMsg(`✅ Order #${ord.orderNumber} marked as Paid with today's date!`);
-                                setTimeout(() => setToastMsg(null), 3000);
+                                if (res?.whatsapp?.sent) {
+                                  setToastMsg(`✅ Order #${ord.orderNumber} marked as Paid & WhatsApp sent!`);
+                                } else if (res?.whatsapp?.reason) {
+                                  setToastMsg(`⚠️ Order #${ord.orderNumber} marked Paid, but WhatsApp failed: ${res.whatsapp.reason}`);
+                                } else {
+                                  setToastMsg(`✅ Order #${ord.orderNumber} marked as Paid with today's date!`);
+                                }
+                                setTimeout(() => setToastMsg(null), 4500);
                               }}
                             >
                               <CheckCircle size={11} /> Mark Paid

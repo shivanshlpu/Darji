@@ -138,12 +138,16 @@ export const sendPaymentReminder = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Customer mobile number is required.' });
     }
 
+    const Shop = (await import('../models/Shop.js')).default;
+    const shopConfig = (req.shopId ? await Shop.findById(req.shopId).select('name address phone').lean() : await Shop.findOne({ isDeleted: false }).select('name address phone').lean()) || {};
     const customerName = targetOrder?.customerName || targetOrder?.customer?.name || 'Customer';
-    const pendingAmount = targetOrder?.balanceDue || targetOrder?.remaining || targetOrder?.pendingAmount || targetOrder?.grandTotal || 0;
+    const pendingAmount = Number(targetOrder?.balanceDue ?? targetOrder?.remaining ?? targetOrder?.pendingAmount ?? targetOrder?.grandTotal ?? 0);
     const tokenStr = targetOrder?.tokenNumber || targetOrder?.orderNumber || 'Order';
-    const shopPhone = '+919479487828, +917000621972';
+    const shopName = shopConfig.name || 'DARJI';
+    const shopAddress = shopConfig.address || '80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001';
+    const shopPhone = shopConfig.phone || '+919479487828, +917000621972';
 
-    const text = `🧾 *DARJI — PAYMENT REMINDER* 🧾\n\nNamaste *${customerName} ji*! 🙏\nThis is a gentle reminder regarding your pending balance of *₹${pendingAmount.toLocaleString('en-IN')}* for order *${tokenStr}* at *DARJI*.\n\nPlease clear the pending amount at your earliest convenience or upon pickup.\n\n📍 Shop Address: 80/LIG 1ST New Housing Board Colony, Shahdol (M.P.) 484001\n📞 Contact: ${shopPhone}\n\nThank you for choosing *Darji*!`;
+    const text = `🧾 *${shopName.toUpperCase()} — PAYMENT REMINDER* 🧾\n\nNamaste *${customerName} ji*! 🙏\nThis is a gentle reminder regarding your pending balance of *₹${pendingAmount.toLocaleString('en-IN')}* for order *${tokenStr}* at *${shopName}*.\n\nPlease clear the pending amount at your earliest convenience or upon pickup.\n\n📍 Shop Address: ${shopAddress}\n📞 Contact: ${shopPhone}\n\nThank you for choosing *${shopName}*!`;
 
     const result = await sendWhatsappMessage(targetMobile, text, null, req.user?.id);
     res.json({ success: true, message: `Payment reminder sent to +91 ${targetMobile}!`, ...result });

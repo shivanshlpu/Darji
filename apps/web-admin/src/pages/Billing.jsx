@@ -419,6 +419,7 @@ export default function Billing() {
         pendingAmount: directBalanceDue,
         balanceDue: directBalanceDue,
         paymentStatus: directPaymentStatus,
+        skipThankYouWhatsapp: Boolean(sendWhatsApp),
         notes: `Direct Sale Invoice (${directPaymentMode.toUpperCase()})`,
         timeline: [{ status: directBalanceDue <= 0 ? 'completed' : 'ready', timestamp: new Date().toISOString(), updatedBy: 'Admin' }],
         createdAt: new Date().toISOString(),
@@ -741,16 +742,22 @@ export default function Billing() {
                     <button
                       type="button"
                       className="billing__action-btn billing__action-btn--paid"
-                      onClick={() => {
+                      onClick={async () => {
                         const targetId = activeInvoice.orderId || selectedInvoiceOrder;
                         if (targetId) {
-                          markOrderPaid(targetId, {
+                          const res = await markOrderPaid(targetId, {
                             paymentDate: new Date().toISOString(),
                             mode: 'cash',
                             notes: 'Marked paid from invoice preview',
                           });
-                          setPdfMsg({ success: true, text: '✅ Invoice marked as PAID with today\'s date!' });
-                          setTimeout(() => setPdfMsg(null), 3000);
+                          if (res?.whatsapp?.sent) {
+                            setPdfMsg({ success: true, text: '✅ Invoice marked as PAID & WhatsApp payment confirmation sent!' });
+                          } else if (res?.whatsapp?.reason) {
+                            setPdfMsg({ success: false, text: `Invoice marked as PAID, but WhatsApp failed: ${res.whatsapp.reason}` });
+                          } else {
+                            setPdfMsg({ success: true, text: '✅ Invoice marked as PAID with today\'s date!' });
+                          }
+                          setTimeout(() => setPdfMsg(null), 5000);
                         }
                       }}
                     >
@@ -894,16 +901,22 @@ export default function Billing() {
                         borderColor: '#86efac',
                         transition: 'all 0.15s ease'
                       }}
-                      onClick={() => {
+                      onClick={async () => {
                         const targetId = activeInvoice.orderId || selectedInvoiceOrder;
                         if (targetId) {
-                          markOrderPaid(targetId, {
+                          const res = await markOrderPaid(targetId, {
                             paymentDate: new Date().toISOString(),
                             mode: 'cash',
                             notes: 'Marked paid from bill modifiers',
                           });
-                          setPdfMsg({ success: true, text: '✅ Invoice marked as PAID with today\'s date!' });
-                          setTimeout(() => setPdfMsg(null), 3000);
+                          if (res?.whatsapp?.sent) {
+                            setPdfMsg({ success: true, text: '✅ Invoice marked as PAID & WhatsApp payment confirmation sent!' });
+                          } else if (res?.whatsapp?.reason) {
+                            setPdfMsg({ success: false, text: `Invoice marked as PAID, but WhatsApp failed: ${res.whatsapp.reason}` });
+                          } else {
+                            setPdfMsg({ success: true, text: '✅ Invoice marked as PAID with today\'s date!' });
+                          }
+                          setTimeout(() => setPdfMsg(null), 5000);
                         }
                       }}
                       title="Mark as Full Paid"

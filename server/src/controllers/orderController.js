@@ -91,16 +91,26 @@ async function findOrderByIdOrNumber(idParam) {
  */
 export async function sendThankYouWhatsAppNotification(order) {
   try {
-    const rawMobile = order?.customerMobile || order?.customerPhone;
-    if (!rawMobile) return;
+    let rawMobile = order?.customerMobile || order?.customerPhone || '';
+    if (!rawMobile && order?.customerId) {
+      const cust = await Customer.findById(order.customerId).select('mobile whatsapp').lean();
+      rawMobile = cust?.whatsapp || cust?.mobile || '';
+    }
+    if (!rawMobile) {
+      console.warn(`⚠️ [WhatsApp Thank You Skipped] No phone number for order ${order?.orderNumber || order?._id}`);
+      return { sent: false, reason: 'Customer phone number is missing' };
+    }
     const custName = order.customerName || 'Valued Customer';
+    const refStr = order.tokenNumber || order.orderNumber || '';
 
-    const thankYouText = `Dear ${custName},\n\nThank you for choosing DARJI! We truly appreciate your visit and trust in our service. We look forward to welcoming you again.\n\nWarm regards,\nDARJI`;
+    const thankYouText = `Dear ${custName},\n\nThank you for choosing DARJI!${refStr ? ` Your payment for order *${refStr}* has been received.` : ''} We truly appreciate your visit and trust in our service. We look forward to welcoming you again.\n\nWarm regards,\nDARJI`;
 
-    await sendWhatsappMessage(rawMobile, thankYouText);
+    const result = await sendWhatsappMessage(rawMobile, thankYouText);
     console.log(`✅ [WhatsApp Thank You] Delivered to ${rawMobile} for ${custName}`);
+    return { sent: true, messageId: result?.messageId || null };
   } catch (err) {
-    console.warn(`⚠️ [WhatsApp Thank You Warning] Could not deliver to ${order?.customerMobile}:`, err.message);
+    console.warn(`⚠️ [WhatsApp Thank You Warning] Could not deliver to ${order?.customerMobile || order?.customerPhone}:`, err.message);
+    return { sent: false, reason: err.message };
   }
 }
 
@@ -330,7 +340,12 @@ export const createOrder = async (req, res) => {
       timeline: [{ status: body.status || 'pending', timestamp: new Date(), updatedBy: 'Owner' }],
     });
 
-    res.status(201).json({ success: true, data: order });
+    let whatsapp = null;
+    if (paymentStatus === 'paid' && !body.skipThankYouWhatsapp) {
+      whatsapp = await sendThankYouWhatsAppNotification(order);
+    }
+
+    res.status(201).json({ success: true, data: order, ...(whatsapp ? { whatsapp } : {}) });
   } catch (err) {
     console.error('[Order Create Error]:', err);
     res.status(400).json({ success: false, message: err.message });
@@ -422,8 +437,9 @@ export const updateOrder = async (req, res) => {
 
     await order.save();
 
+    let whatsapp = null;
     if (!wasAlreadyPaid && paymentStatus === 'paid') {
-      sendThankYouWhatsAppNotification(order);
+      whatsapp = await sendThankYouWhatsAppNotification(order);
     }
 
     // Auto-create/update measurement entries in Measurement collection for the customer
@@ -473,7 +489,7 @@ export const updateOrder = async (req, res) => {
       }
     }
 
-    res.json({ success: true, data: order });
+    res.json({ success: true, data: order, ...(whatsapp ? { whatsapp } : {}) });
   } catch (err) {
     console.error('[Order Update Error]:', err);
     res.status(400).json({ success: false, message: err.message });
@@ -534,10 +550,10 @@ export const markOrderAsPaid = async (req, res) => {
 
     await order.save();
 
-    // Trigger Thank You WhatsApp notification from "DARJI"
-    sendThankYouWhatsAppNotification(order);
+    // Trigger Thank You / Payment Received WhatsApp notification from "DARJI"
+    const whatsapp = await sendThankYouWhatsAppNotification(order);
 
-    res.json({ success: true, data: order });
+    res.json({ success: true, data: order, whatsapp });
   } catch (err) {
     console.error('[Mark Paid Error]:', err);
     res.status(400).json({ success: false, message: err.message });
@@ -619,12 +635,13 @@ export const addOrderPayment = async (req, res) => {
 
     await order.save();
 
-    // If payment clears the entire balance, trigger Thank You WhatsApp notification from "DARJI"
+    // If payment clears the entire balance, trigger Thank You / Payment Received WhatsApp notification from "DARJI"
+    let whatsapp = null;
     if (order.balanceDue <= 0 || order.paymentStatus === 'paid') {
-      sendThankYouWhatsAppNotification(order);
+      whatsapp = await sendThankYouWhatsAppNotification(order);
     }
 
-    res.status(201).json({ success: true, data: order });
+    res.status(201).json({ success: true, data: order, ...(whatsapp ? { whatsapp } : {}) });
   } catch (err) {
     console.error('[Add Order Payment Error]:', err);
     res.status(400).json({ success: false, message: err.message });

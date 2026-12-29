@@ -415,8 +415,10 @@ const useAppStore = create((set, get) => ({
           };
         });
       }
+      return res;
     } catch (err) {
       console.warn('[markOrderPaid DB Sync Warning]:', err.message);
+      return { success: false, error: err.message, whatsapp: { sent: false, reason: err.message } };
     }
   },
 

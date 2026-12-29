@@ -22,11 +22,74 @@ const logger = pino({ level: 'silent' });
 
 let sock = null;
 let isInitializing = false;
+let isSocketConnecting = false;
 let conflictCount = 0;
 let backupAuthTimer = null;
+let reconnectTimer = null;
 let lastExternalStatusFetch = 0;
 const BACKUP_DEBOUNCE_MS = 10 * 1000; // Batch rapid creds.update bursts into 1 Atlas write per 10s
 const EXTERNAL_STATUS_CACHE_MS = 3 * 1000;
+
+const isSocketReady = (s = sock) => {
+  if (!s || !s.user) return false;
+  if (memorySessionState.status !== 'connected') return false;
+  const ws = s.ws;
+  if (ws) {
+    if (typeof ws.isOpen === 'boolean' && !ws.isOpen) return false;
+    if (typeof ws.readyState === 'number' && ws.readyState !== 1) return false;
+  }
+  return true;
+};
+
+const isTransientSocketError = (err) => {
+  if (!err) return false;
+  const code = err?.output?.statusCode;
+  if ([408, 428, 500, 503, 515].includes(code)) return true;
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    msg.includes('connection closed') ||
+    msg.includes('stream errored') ||
+    msg.includes('socket') ||
+    msg.includes('not open') ||
+    msg.includes('timed out') ||
+    msg.includes('connection lost')
+  );
+};
+
+const scheduleReconnect = (delayMs) => {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    initWhatsapp();
+  }, delayMs);
+};
+
+const waitForSocketReady = async (timeoutMs = 15000) => {
+  if (isSocketReady(sock)) return true;
+
+  // Fail fast if session explicitly needs QR scan (no point hanging for 15s)
+  if (memorySessionState.status === 'authenticating' && memorySessionState.qrCode) {
+    throw new Error('WhatsApp is logged out. Please scan the QR code in Settings.');
+  }
+
+  // Trigger a single reconnect only if nothing is currently connecting or scheduled
+  if (!isInitializing && !isSocketConnecting && !reconnectTimer) {
+    initWhatsapp();
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isSocketReady(sock)) return true;
+    if (memorySessionState.status === 'authenticating' && memorySessionState.qrCode) {
+      throw new Error('WhatsApp is logged out. Please scan the QR code in Settings.');
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return isSocketReady(sock);
+};
 
 export const isExternalWorkerMode = () => process.env.WHATSAPP_MODE === 'external';
 
@@ -64,6 +127,20 @@ export const reconnectWhatsapp = async () => {
     return callWhatsappWorker('/reconnect', { method: 'POST' });
   }
   process.env.ENABLE_WHATSAPP = 'true';
+  conflictCount = 0;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (sock) {
+    try {
+      sock.ev.removeAllListeners();
+      sock.end(undefined);
+    } catch {}
+    sock = null;
+  }
+  isSocketConnecting = false;
+  isInitializing = false;
   initWhatsapp();
   return { success: true, message: 'Reinitialization triggered.' };
 };
@@ -224,14 +301,19 @@ export const initWhatsapp = async () => {
     return;
   }
 
-  if (isInitializing) {
-    console.log('[WhatsApp Engine] Initialization already in progress, skipping duplicate call.');
+  if (isInitializing || isSocketConnecting) {
+    console.log('[WhatsApp Engine] Initialization or connection already in progress, skipping duplicate call.');
     return;
   }
 
-  if (sock && sock.user) {
+  if (isSocketReady(sock)) {
     console.log('[WhatsApp Engine] Active WebSocket already running and connected.');
     return;
+  }
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
   }
 
   isInitializing = true;
@@ -250,8 +332,17 @@ export const initWhatsapp = async () => {
 
     console.log(`[WhatsApp Engine] Initializing Baileys v${version.join('.')} (Pure WebSocket, ~35MB RAM)`);
 
+    // Close any lingering previous socket before creating a new one
+    if (sock) {
+      try {
+        sock.ev.removeAllListeners();
+        sock.end(undefined);
+      } catch {}
+      sock = null;
+    }
+
     // Use makeCacheableSignalKeyStore to prevent Signal in-memory state desync and Bad MAC errors
-    sock = makeWASocket({
+    const currentSock = makeWASocket({
       version,
       logger,
       auth: {
@@ -270,19 +361,33 @@ export const initWhatsapp = async () => {
       shouldIgnoreJid: (jid) => isJidStatusBroadcast(jid),
       getMessage: async () => ({ conversation: 'Darji Invoice' }),
     });
+    sock = currentSock;
+    isSocketConnecting = true;
+
+    // Safety guard so isSocketConnecting cannot get stuck if neither open nor close fires
+    const connectGuardTimer = setTimeout(() => {
+      if (currentSock === sock && isSocketConnecting) {
+        isSocketConnecting = false;
+      }
+    }, 30000);
 
     // 1. Credentials Sync (Local Disk immediately + Debounced MongoDB Atlas Backup)
-    sock.ev.on('creds.update', async () => {
+    currentSock.ev.on('creds.update', async () => {
+      if (currentSock !== sock) return;
       await saveCreds();
       scheduleBackupAuthToMongo();
     });
 
     // 2. Connection State Updates
-    sock.ev.on('connection.update', async (update) => {
+    currentSock.ev.on('connection.update', async (update) => {
+      // Ignore events from stale sockets that have already been replaced
+      if (currentSock !== sock) return;
       const { connection, lastDisconnect, qr } = update;
 
       // Handle QR Event
       if (qr) {
+        clearTimeout(connectGuardTimer);
+        isSocketConnecting = false;
         try {
           const terminalQr = await QRCode.toString(qr, { type: 'terminal', small: true });
           console.log('\n================ WhatsApp Pairing QR (Scan with Phone) ================');
@@ -302,8 +407,10 @@ export const initWhatsapp = async () => {
 
       // Handle Connection Open
       if (connection === 'open') {
+        clearTimeout(connectGuardTimer);
+        isSocketConnecting = false;
         conflictCount = 0;
-        const userJid = sock?.user?.id || '';
+        const userJid = currentSock?.user?.id || '';
         const userPhone = userJid ? '+' + userJid.split(':')[0] : '+91 9479487828';
         console.log(`✅ [WhatsApp Engine] Connected & Authenticated successfully for ${userPhone}!`);
 
@@ -319,6 +426,8 @@ export const initWhatsapp = async () => {
 
       // Handle Connection Close
       if (connection === 'close') {
+        clearTimeout(connectGuardTimer);
+        isSocketConnecting = false;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const errorMsg = lastDisconnect?.error?.message || '';
         const isDefinitiveLoggedOut = statusCode === DisconnectReason.loggedOut;
@@ -330,17 +439,16 @@ export const initWhatsapp = async () => {
           status: 'disconnected',
         });
 
-        sock?.ev?.removeAllListeners();
-        sock = null;
+        try {
+          currentSock?.ev?.removeAllListeners();
+        } catch {}
+        if (sock === currentSock) sock = null;
 
         if (isDefinitiveLoggedOut) {
           console.log(`[WhatsApp Engine] Device unlinked / logged out from phone (Code ${statusCode}). Resetting session keys...`);
           await wipeMongoAuthKeys();
           wipeAuthDirectory();
-          setTimeout(() => {
-            isInitializing = false;
-            initWhatsapp();
-          }, 1500);
+          scheduleReconnect(1500);
         } else if (isConflict) {
           conflictCount++;
           console.log(`[WhatsApp Engine] Stream conflict / connection replaced (Code 440, count: ${conflictCount}).`);
@@ -348,27 +456,21 @@ export const initWhatsapp = async () => {
           if (conflictCount <= 2) {
             // Prune broken whisper pre-keys and retry with backoff
             await pruneStaleWhisperKeys();
-            setTimeout(() => {
-              isInitializing = false;
-              initWhatsapp();
-            }, 6000);
+            scheduleReconnect(6000);
           } else {
-            console.log('[WhatsApp Engine] Repeated conflict detected. Pausing automatic retry loop. Session is ready for reconnect or clean re-pairing in Settings.');
-            isInitializing = false;
+            console.log('[WhatsApp Engine] Repeated conflict detected. Pausing automatic retry loop. Ensure no second instance (e.g., local server) is using the same WhatsApp session, then reconnect in Settings.');
           }
         } else {
           conflictCount = 0;
           console.log(`[WhatsApp Engine] Connection interrupted (Code ${statusCode}). Retaining auth credentials and reconnecting in 3s...`);
-          setTimeout(() => {
-            isInitializing = false;
-            initWhatsapp();
-          }, 3000);
+          scheduleReconnect(3000);
         }
       }
     });
 
   } catch (err) {
     console.error('[WhatsApp Engine] Fatal init error:', err.message);
+    isSocketConnecting = false;
     await syncSessionState({ status: 'disconnected' });
   } finally {
     isInitializing = false;
@@ -416,62 +518,70 @@ export const sendWhatsappMessage = async (mobile, text, mediaPath = null, userId
     throw new Error(`Invalid customer phone number (${mobile}). Must be a valid 10-digit number.`);
   }
 
-  // 1. Auto-Reconnect Guard (checks active socket or waits gracefully for reconnect up to 12s)
-  const isSocketActive = sock && sock.user;
-  if (!isSocketActive || memorySessionState.status !== 'connected') {
-    console.log('[WhatsApp Engine] Socket is inactive or reconnecting. Attempting to ensure active connection...');
-    if (!isInitializing && (!sock || !sock.user)) {
-      initWhatsapp();
-    }
-    let waits = 0;
-    while ((!sock || !sock.user) && waits < 12) {
-      await new Promise((r) => setTimeout(r, 1000));
-      waits++;
-    }
-    if (!sock || !sock.user) {
-      throw new Error('WhatsApp is reconnecting or offline. Please verify status in Settings.');
+  // 1. Wait for actual open WebSocket (not just sock.user) before sending
+  const ready = await waitForSocketReady(15000);
+  if (!ready) {
+    throw new Error('WhatsApp is disconnected or reconnecting. Please check connection in Settings.');
+  }
+
+  // Build payload once so transient socket drops can retry cleanly
+  let mediaPayload = null;
+  if (mediaPath) {
+    if (Buffer.isBuffer(mediaPath)) {
+      mediaPayload = {
+        document: mediaPath,
+        mimetype: 'application/pdf',
+        fileName: customFileName || 'Invoice.pdf',
+        caption: text,
+      };
+    } else if (typeof mediaPath === 'string' && (mediaPath.startsWith('http://') || mediaPath.startsWith('https://'))) {
+      mediaPayload = { image: { url: mediaPath }, caption: text };
+    } else if (typeof mediaPath === 'string' && fs.existsSync(mediaPath)) {
+      const mimeType = mime.lookup(mediaPath) || 'application/pdf';
+      const buffer = fs.readFileSync(mediaPath);
+      if (mimeType.startsWith('image/')) {
+        mediaPayload = { image: buffer, caption: text };
+      } else if (mimeType.startsWith('video/')) {
+        mediaPayload = { video: buffer, caption: text };
+      } else {
+        mediaPayload = { document: buffer, mimetype: mimeType, fileName: customFileName || path.basename(mediaPath), caption: text };
+      }
     }
   }
+
+  const sendWithRetry = async (payload, label) => {
+    try {
+      return await sock.sendMessage(jid, payload);
+    } catch (sendErr) {
+      if (!isTransientSocketError(sendErr)) throw sendErr;
+
+      console.warn(`[WhatsApp Engine] Transient ${label} error (${sendErr.message}). Waiting for reconnect and retrying once...`);
+      memorySessionState.status = 'disconnected';
+      if (!isSocketReady(sock) && !isInitializing && !isSocketConnecting && !reconnectTimer) {
+        initWhatsapp();
+      }
+      const reconnected = await waitForSocketReady(15000);
+      if (!reconnected) {
+        throw new Error('WhatsApp connection closed. Please verify WhatsApp is connected in Settings and try again.');
+      }
+      return await sock.sendMessage(jid, payload);
+    }
+  };
 
   try {
     let sentMsg = null;
 
-    if (mediaPath) {
+    if (mediaPayload) {
       try {
-        let mediaPayload = null;
-        if (Buffer.isBuffer(mediaPath)) {
-          mediaPayload = {
-            document: mediaPath,
-            mimetype: 'application/pdf',
-            fileName: customFileName || 'Invoice.pdf',
-            caption: text,
-          };
-        } else if (typeof mediaPath === 'string' && (mediaPath.startsWith('http://') || mediaPath.startsWith('https://'))) {
-          mediaPayload = { image: { url: mediaPath }, caption: text };
-        } else if (typeof mediaPath === 'string' && fs.existsSync(mediaPath)) {
-          const mimeType = mime.lookup(mediaPath) || 'application/pdf';
-          const buffer = fs.readFileSync(mediaPath);
-          if (mimeType.startsWith('image/')) {
-            mediaPayload = { image: buffer, caption: text };
-          } else if (mimeType.startsWith('video/')) {
-            mediaPayload = { video: buffer, caption: text };
-          } else {
-            mediaPayload = { document: buffer, mimetype: mimeType, fileName: customFileName || path.basename(mediaPath), caption: text };
-          }
-        }
-
-        if (mediaPayload) {
-          sentMsg = await sock.sendMessage(jid, mediaPayload);
-        }
+        sentMsg = await sendWithRetry(mediaPayload, 'media');
       } catch (mediaErr) {
         console.error('[WhatsApp Engine] Media attachment failed:', mediaErr);
         throw new Error(`Media attachment delivery failed: ${mediaErr.message}`);
       }
     }
 
-    // Text Fallback if media failed or no media provided
     if (!sentMsg) {
-      sentMsg = await sock.sendMessage(jid, { text });
+      sentMsg = await sendWithRetry({ text }, 'text');
     }
 
     // Log to Database (non-blocking)
@@ -540,10 +650,9 @@ export const disconnectWhatsapp = async () => {
     wipeAuthDirectory();
 
     // Auto-schedule fresh restart for new QR code
-    setTimeout(() => {
-      isInitializing = false;
-      initWhatsapp();
-    }, 1500);
+    isSocketConnecting = false;
+    isInitializing = false;
+    scheduleReconnect(1500);
 
     return {
       success: true,
@@ -579,11 +688,14 @@ export const getWhatsappStatus = async (knownQrHash = null) => {
         // Keep last known snapshot on transient MongoDB error
       }
     }
-  } else if (sock && sock.user) {
+  } else if (isSocketReady(sock)) {
     memorySessionState.status = 'connected';
     memorySessionState.qrCode = null;
     memorySessionState.phone = memorySessionState.phone || ('+' + sock.user.id.split(':')[0]);
-  } else if (memorySessionState.status !== 'connected' && memorySessionState.status !== 'authenticating') {
+  } else if (memorySessionState.status === 'connected' && !isSocketReady(sock)) {
+    // Never falsely report 'connected' if the underlying WebSocket is closed
+    memorySessionState.status = isSocketConnecting || isInitializing ? 'connecting' : 'disconnected';
+  } else if (memorySessionState.status !== 'authenticating') {
     try {
       const session = await WhatsappSession.findOne({ sessionId: SESSION_ID });
       if (session && session.status) {
