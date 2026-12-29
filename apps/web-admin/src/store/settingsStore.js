@@ -49,13 +49,16 @@ const useSettingsStore = create((set, get) => ({
   waSessionPhone: '',
   waQrToken: null,
   waQrHash: null,
+  isResettingWa: false,
   isSyncing: false,
   lastSettingsFetch: 0,
 
   fetchWhatsAppStatus: async () => {
+    if (get().isResettingWa) return;
     try {
       const currentHash = get().waQrHash;
       const res = await api.getWhatsAppStatus(currentHash);
+      if (get().isResettingWa) return;
       if (res.success && res.data) {
         const { status, qrCode, qrHash, qrUnchanged, phone } = res.data;
         set((state) => ({
@@ -72,12 +75,23 @@ const useSettingsStore = create((set, get) => ({
   },
 
   disconnectWhatsApp: async () => {
+    if (get().isResettingWa) return;
+    set({
+      isResettingWa: true,
+      waConnected: false,
+      waStatus: 'disconnected',
+      waQrToken: null,
+      waQrHash: null,
+      waSessionPhone: '',
+    });
     try {
-      set({ waConnected: false, waStatus: 'disconnected', waQrToken: null });
       await api.disconnectWhatsApp();
-      setTimeout(() => get().fetchWhatsAppStatus(), 1500);
     } catch (err) {
       console.warn('[WhatsApp Store] Disconnect fallback:', err.message);
+    } finally {
+      set({ isResettingWa: false });
+      setTimeout(() => get().fetchWhatsAppStatus(), 2000);
+      setTimeout(() => get().fetchWhatsAppStatus(), 5000);
     }
   },
 

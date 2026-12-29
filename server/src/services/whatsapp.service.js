@@ -26,9 +26,17 @@ let isSocketConnecting = false;
 let conflictCount = 0;
 let backupAuthTimer = null;
 let reconnectTimer = null;
+let sendQueue = Promise.resolve();
 let lastExternalStatusFetch = 0;
 const BACKUP_DEBOUNCE_MS = 10 * 1000; // Batch rapid creds.update bursts into 1 Atlas write per 10s
 const EXTERNAL_STATUS_CACHE_MS = 3 * 1000;
+
+// Persist only minimal core identity & app-state keys to prevent Bad MAC storms
+// from stale lid-mapping/sender-key/session files after Render restarts (and save bandwidth)
+const isCoreAuthFile = (fileName) =>
+  typeof fileName === 'string' &&
+  fileName.endsWith('.json') &&
+  (fileName === 'creds.json' || fileName.startsWith('app-state-sync-key-'));
 
 const isSocketReady = (s = sock) => {
   if (!s || !s.user) return false;
@@ -206,21 +214,26 @@ const pruneStaleWhisperKeys = async () => {
  */
 const restoreAuthFromMongo = async () => {
   try {
-    // Only restore core creds and app state keys; ignore stale ephemeral session/pre-key files
     const keys = await WhatsappAuthKey.find({
       sessionId: SESSION_ID,
-      keyId: { $not: { $regex: '^(session-|pre-key-)' } }
+      $or: [
+        { keyId: 'creds.json' },
+        { keyId: { $regex: '^app-state-sync-key-' } },
+      ],
     });
     if (keys && keys.length > 0) {
       if (!fs.existsSync(AUTH_DIR)) {
         fs.mkdirSync(AUTH_DIR, { recursive: true });
       }
+      let restoredCount = 0;
       for (const keyObj of keys) {
+        if (!isCoreAuthFile(keyObj.keyId)) continue;
         const filePath = path.join(AUTH_DIR, keyObj.keyId);
         fs.writeFileSync(filePath, keyObj.data, 'utf-8');
+        restoredCount++;
       }
-      console.log(`✅ [WhatsApp Auth Persistence] Restored ${keys.length} core auth key files from MongoDB Atlas.`);
-      return true;
+      console.log(`✅ [WhatsApp Auth Persistence] Restored ${restoredCount} core auth key files from MongoDB Atlas.`);
+      return restoredCount > 0;
     }
   } catch (err) {
     console.warn('[WhatsApp Auth Persistence] Failed restoring auth keys from Mongo:', err.message);
@@ -236,8 +249,7 @@ const backupAuthToMongo = async () => {
     if (!fs.existsSync(AUTH_DIR)) return;
     const files = fs.readdirSync(AUTH_DIR);
     for (const fileName of files) {
-      // Only backup core creds and sync keys, avoid backing up transient ephemeral whisper blobs
-      if (fileName.endsWith('.json') && !fileName.startsWith('session-') && !fileName.startsWith('pre-key-')) {
+      if (isCoreAuthFile(fileName)) {
         const filePath = path.join(AUTH_DIR, fileName);
         if (fs.existsSync(filePath)) {
           try {
@@ -320,7 +332,7 @@ export const initWhatsapp = async () => {
 
   // 1. Restore auth keys from MongoDB Atlas before checking disk
   await restoreAuthFromMongo();
-  await syncSessionState({ status: 'disconnected', qrCode: null });
+  await syncSessionState({ status: 'connecting', qrCode: null });
 
   try {
     if (!fs.existsSync(AUTH_DIR)) {
@@ -353,13 +365,15 @@ export const initWhatsapp = async () => {
       browser: Browsers.windows('Desktop'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
+      generateHighQualityLinkPreview: false,
       connectTimeoutMs: 60000,
-      keepAliveIntervalMs: 25000,
+      keepAliveIntervalMs: 20000,
       defaultQueryTimeoutMs: 60000,
-      retryRequestDelayMs: 500,
-      maxRetries: 5,
+      retryRequestDelayMs: 1000,
+      maxMsgRetryCount: 2,
+      maxRetries: 3,
       shouldIgnoreJid: (jid) => isJidStatusBroadcast(jid),
-      getMessage: async () => ({ conversation: 'Darji Invoice' }),
+      getMessage: async () => undefined,
     });
     sock = currentSock;
     isSocketConnecting = true;
@@ -518,111 +532,121 @@ export const sendWhatsappMessage = async (mobile, text, mediaPath = null, userId
     throw new Error(`Invalid customer phone number (${mobile}). Must be a valid 10-digit number.`);
   }
 
-  // 1. Wait for actual open WebSocket (not just sock.user) before sending
-  const ready = await waitForSocketReady(15000);
-  if (!ready) {
-    throw new Error('WhatsApp is disconnected or reconnecting. Please check connection in Settings.');
-  }
+  const runSendTask = async () => {
+    // 1. Wait for actual open WebSocket (not just sock.user) before sending
+    const ready = await waitForSocketReady(15000);
+    if (!ready) {
+      throw new Error('WhatsApp is disconnected or reconnecting. Please check connection in Settings.');
+    }
 
-  // Build payload once so transient socket drops can retry cleanly
-  let mediaPayload = null;
-  if (mediaPath) {
-    if (Buffer.isBuffer(mediaPath)) {
-      mediaPayload = {
-        document: mediaPath,
-        mimetype: 'application/pdf',
-        fileName: customFileName || 'Invoice.pdf',
-        caption: text,
-      };
-    } else if (typeof mediaPath === 'string' && (mediaPath.startsWith('http://') || mediaPath.startsWith('https://'))) {
-      mediaPayload = { image: { url: mediaPath }, caption: text };
-    } else if (typeof mediaPath === 'string' && fs.existsSync(mediaPath)) {
-      const mimeType = mime.lookup(mediaPath) || 'application/pdf';
-      const buffer = fs.readFileSync(mediaPath);
-      if (mimeType.startsWith('image/')) {
-        mediaPayload = { image: buffer, caption: text };
-      } else if (mimeType.startsWith('video/')) {
-        mediaPayload = { video: buffer, caption: text };
-      } else {
-        mediaPayload = { document: buffer, mimetype: mimeType, fileName: customFileName || path.basename(mediaPath), caption: text };
+    // Build payload once so transient socket drops can retry cleanly
+    let mediaPayload = null;
+    if (mediaPath) {
+      if (Buffer.isBuffer(mediaPath)) {
+        mediaPayload = {
+          document: mediaPath,
+          mimetype: 'application/pdf',
+          fileName: customFileName || 'Invoice.pdf',
+          caption: text,
+        };
+      } else if (typeof mediaPath === 'string' && (mediaPath.startsWith('http://') || mediaPath.startsWith('https://'))) {
+        mediaPayload = { image: { url: mediaPath }, caption: text };
+      } else if (typeof mediaPath === 'string' && fs.existsSync(mediaPath)) {
+        const mimeType = mime.lookup(mediaPath) || 'application/pdf';
+        const buffer = fs.readFileSync(mediaPath);
+        if (mimeType.startsWith('image/')) {
+          mediaPayload = { image: buffer, caption: text };
+        } else if (mimeType.startsWith('video/')) {
+          mediaPayload = { video: buffer, caption: text };
+        } else {
+          mediaPayload = { document: buffer, mimetype: mimeType, fileName: customFileName || path.basename(mediaPath), caption: text };
+        }
       }
     }
-  }
 
-  const sendWithRetry = async (payload, label) => {
+    const sendWithRetry = async (payload, label) => {
+      try {
+        return await sock.sendMessage(jid, payload);
+      } catch (sendErr) {
+        if (!isTransientSocketError(sendErr)) throw sendErr;
+
+        console.warn(`[WhatsApp Engine] Transient ${label} error (${sendErr.message}). Waiting for reconnect and retrying once...`);
+        memorySessionState.status = 'disconnected';
+        if (!isSocketReady(sock) && !isInitializing && !isSocketConnecting && !reconnectTimer) {
+          initWhatsapp();
+        }
+        const reconnected = await waitForSocketReady(15000);
+        if (!reconnected) {
+          throw new Error('WhatsApp connection closed. Please verify WhatsApp is connected in Settings and try again.');
+        }
+        return await sock.sendMessage(jid, payload);
+      }
+    };
+
     try {
-      return await sock.sendMessage(jid, payload);
-    } catch (sendErr) {
-      if (!isTransientSocketError(sendErr)) throw sendErr;
+      let sentMsg = null;
 
-      console.warn(`[WhatsApp Engine] Transient ${label} error (${sendErr.message}). Waiting for reconnect and retrying once...`);
-      memorySessionState.status = 'disconnected';
-      if (!isSocketReady(sock) && !isInitializing && !isSocketConnecting && !reconnectTimer) {
-        initWhatsapp();
+      if (mediaPayload) {
+        try {
+          sentMsg = await sendWithRetry(mediaPayload, 'media');
+        } catch (mediaErr) {
+          console.error('[WhatsApp Engine] Media attachment failed:', mediaErr);
+          throw new Error(`Media attachment delivery failed: ${mediaErr.message}`);
+        }
       }
-      const reconnected = await waitForSocketReady(15000);
-      if (!reconnected) {
-        throw new Error('WhatsApp connection closed. Please verify WhatsApp is connected in Settings and try again.');
+
+      if (!sentMsg) {
+        sentMsg = await sendWithRetry({ text }, 'text');
       }
-      return await sock.sendMessage(jid, payload);
+
+      // Gentle pacing gap between queued sends so Baileys socket doesn't choke on bursts
+      await new Promise((r) => setTimeout(r, 300));
+
+      // Log to Database (non-blocking)
+      try {
+        await WhatsappLog.create({
+          userId,
+          recipientMobile: mobile,
+          messageType: mediaPath ? 'media' : 'text',
+          content: text,
+          mediaUrl: typeof mediaPath === 'string' ? mediaPath : null,
+          status: 'sent',
+          sentAt: new Date(),
+        });
+      } catch (logErr) {
+        console.warn('[WhatsApp DB Log Warning]:', logErr.message);
+      }
+
+      return {
+        success: true,
+        messageId: sentMsg?.key?.id || 'WA_' + Date.now(),
+        status: 'sent',
+      };
+    } catch (err) {
+      console.error(`[WhatsApp Engine] Failed to send message to ${mobile}:`, err.message);
+
+      try {
+        await WhatsappLog.create({
+          userId,
+          recipientMobile: mobile,
+          messageType: mediaPath ? 'media' : 'text',
+          content: text,
+          mediaUrl: typeof mediaPath === 'string' ? mediaPath : null,
+          status: 'failed',
+          errorMessage: err.message,
+        });
+      } catch (logErr) {
+        // Ignore DB log write error
+      }
+
+      throw err;
     }
   };
 
-  try {
-    let sentMsg = null;
-
-    if (mediaPayload) {
-      try {
-        sentMsg = await sendWithRetry(mediaPayload, 'media');
-      } catch (mediaErr) {
-        console.error('[WhatsApp Engine] Media attachment failed:', mediaErr);
-        throw new Error(`Media attachment delivery failed: ${mediaErr.message}`);
-      }
-    }
-
-    if (!sentMsg) {
-      sentMsg = await sendWithRetry({ text }, 'text');
-    }
-
-    // Log to Database (non-blocking)
-    try {
-      await WhatsappLog.create({
-        userId,
-        recipientMobile: mobile,
-        messageType: mediaPath ? 'media' : 'text',
-        content: text,
-        mediaUrl: typeof mediaPath === 'string' ? mediaPath : null,
-        status: 'sent',
-        sentAt: new Date(),
-      });
-    } catch (logErr) {
-      console.warn('[WhatsApp DB Log Warning]:', logErr.message);
-    }
-
-    return {
-      success: true,
-      messageId: sentMsg?.key?.id || 'WA_' + Date.now(),
-      status: 'sent',
-    };
-  } catch (err) {
-    console.error(`[WhatsApp Engine] Failed to send message to ${mobile}:`, err.message);
-
-    try {
-      await WhatsappLog.create({
-        userId,
-        recipientMobile: mobile,
-        messageType: mediaPath ? 'media' : 'text',
-        content: text,
-        mediaUrl: typeof mediaPath === 'string' ? mediaPath : null,
-        status: 'failed',
-        errorMessage: err.message,
-      });
-    } catch (logErr) {
-      // Ignore DB log write error
-    }
-
-    throw err;
-  }
+  // Serialize outbound sends so concurrent PDF + Paid/Reminder clicks don't collide on the socket
+  const queuedPromise = sendQueue.then(runSendTask, runSendTask);
+  sendQueue = queuedPromise.catch(() => {});
+  return queuedPromise;
 };
 
 /**
@@ -634,18 +658,38 @@ export const disconnectWhatsapp = async () => {
   }
 
   try {
-    if (sock) {
-      sock.ev.removeAllListeners();
+    // Cancel pending timers FIRST so a queued backup cannot re-write old keys after wipe
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (backupAuthTimer) {
+      clearTimeout(backupAuthTimer);
+      backupAuthTimer = null;
+    }
+
+    const oldSock = sock;
+    sock = null;
+    if (oldSock) {
       try {
-        await sock.logout();
+        oldSock.ev.removeAllListeners();
+      } catch {}
+      // Bound logout wait so a stuck/dead socket never blocks the Disconnect button
+      try {
+        await Promise.race([
+          oldSock.logout(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Logout timed out')), 3000)),
+        ]);
       } catch (logoutErr) {
         console.warn('[WhatsApp Engine] Logout call warning:', logoutErr.message);
       }
-      sock = null;
+      try {
+        oldSock.end(undefined);
+      } catch {}
     }
 
     conflictCount = 0;
-    await syncSessionState({ status: 'disconnected', qrCode: null });
+    await syncSessionState({ status: 'disconnected', qrCode: null, phone: '' });
     await wipeMongoAuthKeys();
     wipeAuthDirectory();
 
@@ -656,7 +700,7 @@ export const disconnectWhatsapp = async () => {
 
     return {
       success: true,
-      message: 'WhatsApp session disconnected. Credentials wiped from Mongo & local disk. Fresh QR requested.',
+      message: 'WhatsApp session disconnected and reset. Fresh QR requested.',
     };
   } catch (err) {
     console.error('[WhatsApp Engine] Disconnect error:', err.message);

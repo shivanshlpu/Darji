@@ -124,6 +124,7 @@ export default function SettingsPage() {
     waStatus,
     waSessionPhone,
     waQrToken,
+    isResettingWa,
     fetchWhatsAppStatus,
     disconnectWhatsApp,
     connectWhatsApp,
@@ -590,13 +591,14 @@ export default function SettingsPage() {
                       type="button"
                       className="modal__btn modal__btn--secondary"
                       style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+                      disabled={isResettingWa}
                       onClick={() => {
-                        if (window.confirm(language === 'hi' ? 'क्या आप अपना व्हाट्सएप डिस्कनेक्ट करना चाहते हैं? नया QR जनरेट होगा।' : 'Are you sure you want to disconnect WhatsApp? A fresh QR code will be generated.')) {
+                        if (window.confirm(language === 'hi' ? 'क्या आप अपना व्हाट्सएप डिस्कनेक्ट करना चाहते हैं? नया QR जनरेट होगा। (आपका कोई भी ऑर्डर/कस्टमर डेटा डिलीट नहीं होगा)' : 'Are you sure you want to disconnect WhatsApp? A fresh QR code will be generated. (No orders or customer data will be deleted.)')) {
                           disconnectWhatsApp();
                         }
                       }}
                     >
-                      <LogOut size={16} /> {language === 'hi' ? 'व्हाट्सएप डिस्कनेक्ट करें' : 'Disconnect WhatsApp'}
+                      <LogOut size={16} /> {isResettingWa ? (language === 'hi' ? 'रीसेट हो रहा है...' : 'Resetting...') : (language === 'hi' ? 'व्हाट्सएप डिस्कनेक्ट करें' : 'Disconnect WhatsApp')}
                     </button>
                   </div>
 
@@ -655,12 +657,29 @@ export default function SettingsPage() {
                 <div className="settings__wa-disconnected-box">
                   <div className="settings__wa-status">
                     <div className="settings__wa-status-info">
-                      <div className="settings__status-dot offline" />
+                      <div
+                        className="settings__status-dot offline"
+                        style={waStatus === 'connecting' ? { background: '#f59e0b', boxShadow: '0 0 0 4px rgba(245, 158, 11, 0.2)' } : undefined}
+                      />
                       <div>
                         <h4>{language === 'hi' ? `स्थिति: ${waStatus === 'authenticating' ? 'क्यूआर कोड तैयार है (स्कैन की प्रतीक्षा)' : waStatus === 'connecting' ? 'कनेक्ट हो रहा है...' : 'डिस्कनेक्टेड'}` : `Status: ${waStatus === 'authenticating' ? 'QR Code Ready (Waiting for Scan...)' : waStatus === 'connecting' ? 'Connecting...' : 'Disconnected'}`}</h4>
-                        <p>{language === 'hi' ? 'अपने फोन से नीचे दिए गए व्हाट्सएप क्यूआर कोड को स्कैन करें' : 'Open WhatsApp on your phone > Linked Devices > Point camera at screen to pair'}</p>
+                        <p>{language === 'hi' ? 'यदि कनेक्शन अटक गया हो तो नीचे "Disconnect & Reset QR" दबाएँ और नया QR स्कैन करें' : 'Scan the QR code below, or click Disconnect & Reset QR if the session is stuck'}</p>
                       </div>
                     </div>
+
+                    <button
+                      type="button"
+                      className="modal__btn modal__btn--secondary"
+                      style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+                      disabled={isResettingWa}
+                      onClick={() => {
+                        if (window.confirm(language === 'hi' ? 'क्या आप व्हाट्सएप सेशन को पूरी तरह रीसेट करके नया QR जनरेट करना चाहते हैं? (कोई भी ऑर्डर/कस्टमर डेटा डिलीट नहीं होगा)' : 'Reset the WhatsApp session and generate a fresh QR code? (No orders, bills, or customer data will be deleted.)')) {
+                          disconnectWhatsApp();
+                        }
+                      }}
+                    >
+                      <LogOut size={16} /> {isResettingWa ? (language === 'hi' ? 'रीसेट हो रहा है...' : 'Resetting...') : (language === 'hi' ? 'Disconnect & Reset QR' : 'Disconnect & Reset QR')}
+                    </button>
                   </div>
 
                   <div className="settings__qr-container" style={{ textAlign: 'center', margin: '20px 0', padding: '24px', background: 'var(--bg-elevated)', borderRadius: '12px', border: '1px solid var(--border-default)' }}>
@@ -684,9 +703,23 @@ export default function SettingsPage() {
                       <button
                         type="button"
                         className="modal__btn modal__btn--secondary"
+                        disabled={isResettingWa}
                         onClick={generateNewQR}
                       >
                         <RefreshCw size={14} /> {language === 'hi' ? 'क्यूआर कोड रिफ्रेश करें' : 'Refresh QR Code'}
+                      </button>
+                      <button
+                        type="button"
+                        className="modal__btn modal__btn--secondary"
+                        style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+                        disabled={isResettingWa}
+                        onClick={() => {
+                          if (window.confirm(language === 'hi' ? 'क्या आप व्हाट्सएप सेशन को पूरी तरह रीसेट करके नया QR जनरेट करना चाहते हैं? (कोई भी ऑर्डर/कस्टमर डेटा डिलीट नहीं होगा)' : 'Reset the WhatsApp session and generate a fresh QR code? (No orders, bills, or customer data will be deleted.)')) {
+                            disconnectWhatsApp();
+                          }
+                        }}
+                      >
+                        <LogOut size={14} /> {isResettingWa ? (language === 'hi' ? 'रीसेट हो रहा है...' : 'Resetting...') : (language === 'hi' ? 'डिस्कनेक्ट करें / नया QR' : 'Disconnect / Fresh QR')}
                       </button>
                     </div>
                   </div>
